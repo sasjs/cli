@@ -8,7 +8,7 @@
 
 **/
 
-%macro example(msg);
+%macro subSubMacro(msg);
 
   %let testvar=%sysfunc(ranuni(0));
 
@@ -17,4 +17,4 @@
     putlog msg=;
   run;
 
-%mend example ;
+%mend subSubMacro ;

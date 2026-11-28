@@ -11,7 +11,7 @@ import path from 'path'
 interface Snippet {
   prefix: string
   body: string
-  description: string[]
+  description: string
 }
 
 // to check if file has .sas extension
@@ -53,7 +53,8 @@ export async function generateSnippets(
       const macro: string = file.split(path.sep).pop().replace(sasRegExp, '')
 
       // put generated snippet into snippets object
-      snippets[macro] = await createSnippetFromMacro(file)
+      const snippet = await createSnippetFromMacro(file)
+      if (snippet) snippets[macro] = snippet
     })
   })
 
@@ -101,13 +102,15 @@ const maskNonDeclarations = (fileContent: string): string => {
  * @param file file path of SAS macro.
  * @returns promise that resolves with VS Code snippet.
  */
-const createSnippetFromMacro = async (file: string): Promise<Snippet> => {
+const createSnippetFromMacro = async (
+  file: string
+): Promise<Snippet | null> => {
   const fileContent = await readFile(file)
   const lineEnding = getLineEnding(fileContent) // LF or CRLF
   const lines = fileContent.split(lineEnding)
 
   let brief = lines.filter((line) => briefRegExp.test(line))
-  let params = lines.filter((line) => paramRegExp.test(line))
+  const params: string[] = []
   const macro: string = file.split(path.sep).pop()!.replace(sasRegExp, '') // macro name
 
   // if brief present, remove @brief keyword
@@ -131,23 +134,32 @@ const createSnippetFromMacro = async (file: string): Promise<Snippet> => {
     brief = [fragments.join(' ')]
   }
 
-  // if params present, add a line break before list of params and a prefix to each param
-  if (params.length) {
-    brief.push('\r')
-
-    params = params.map((param) => {
-      const end = param.indexOf('*/')
-      const content = end < 0 ? param : param.slice(0, end).replace(/\*+$/, '')
-      return content.replace(paramRegExp, '-').trimEnd()
-    })
-  }
-
-  // construct snippet description removing empty lines
+  // Collect wrapped descriptions without crossing a Doxygen tag or comment end.
+  lines.forEach((line, index) => {
+    if (!paramRegExp.test(line)) return
+    const end = line.indexOf('*/')
+    const content = end < 0 ? line : line.slice(0, end).replace(/\*+$/, '')
+    let text = content.replace(paramRegExp, '- ').trim()
+    for (let next = index + 1; end < 0 && next < lines.length; next++) {
+      const follower = lines[next]
+      const closer = follower.indexOf('*/')
+      const continuation = (closer < 0 ? follower : follower.slice(0, closer))
+        .trim()
+        .replace(/^\*\s?/, '')
+        .trim()
+      if (continuation && !/^[@\\/<%]/.test(continuation)) {
+        text += ` ${continuation}`
+      } else if (closer < 0) break
+      if (closer >= 0) break
+    }
+    params.push(text.replace(/\s+/g, ' '))
+  })
   const description = [
-    ...brief,
-    params.length ? `Params:` : '',
-    ...params
-  ].filter((line) => line)
+    brief.join('\n'),
+    params.length ? `Params:\n${params.join('\n')}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 
   let searchable = maskNonDeclarations(fileContent)
   // Macro-quoting functions make their arguments text, not declarations.
@@ -198,6 +210,7 @@ const createSnippetFromMacro = async (file: string): Promise<Snippet> => {
       (match) => match[1].toLowerCase() === macro.toLowerCase()
     )
   )
+  if (!matching && !uncertainMatch) return null
   const declarations = /%macro\s+([a-z_]\w*)\s*/gi
   let declaration: RegExpExecArray | null
   let body = `%${macro}($1)`
@@ -253,15 +266,18 @@ const createSnippetFromMacro = async (file: string): Promise<Snippet> => {
       else if (item.trim() && seenKeyword) invalidOrder = true
     }
     if (invalidOrder) continue
-    const positional = parts
-      .map((item) => item.trim())
-      .filter((item) => item && !item.includes('='))
+    const parameters = parts.map((item) => item.trim()).filter(Boolean)
+    const positional = parameters.filter((item) => !item.includes('='))
     if (positional.some((name) => !/^[a-z_]\w*$/i.test(name))) continue
-    const names = parts
-      .filter((item) => item.trim())
-      .map((item) => item.trim().split('=')[0].trim().toLowerCase())
-    if (new Set(names).size !== names.length) continue
-    body = `%${macro}(${positional.map((name, i) => `\${${i + 1}:${name}}`).join(', ') || '$0'})`
+    const names = parameters.map((item) => item.split('=')[0].trim())
+    if (new Set(names.map((name) => name.toLowerCase())).size !== names.length)
+      continue
+    const placeholders = parameters.map((parameter, i) =>
+      parameter.includes('=')
+        ? `${names[i]} = \${${i + 1}:${names[i]}}`
+        : `\${${i + 1}:${names[i]}}`
+    )
+    body = `%${macro}(${placeholders.join(', ') || '$0'})`
     break
   }
 
