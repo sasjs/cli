@@ -1,5 +1,5 @@
 
-%macro whaaat;
+%macro badMacro;
  %put this macro has no header;
   %put it has poor indentation;
     %put it has trailing spaces;     

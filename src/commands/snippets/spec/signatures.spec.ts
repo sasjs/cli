@@ -149,17 +149,17 @@ describe('snippet signatures', () => {
     }
   )
 
-  it('uses a final tab stop for keyword-only and empty declarations', async () => {
+  it('uses keyword placeholders and a final tab stop for empty declarations', async () => {
     expect(
       await body('keywords', '%macro keywords(foo=1, bar=%str(a,b));')
-    ).toBe('%keywords($0)')
+    ).toBe('%keywords(foo = ${1:foo}, bar = ${2:bar})')
     expect(await body('empty', '%macro empty();')).toBe('%empty($0)')
     expect(await body('bare', '%macro bare;')).toBe('%bare($0)')
   })
 
-  it('falls back for files with a different macro name', async () => {
-    expect(await body('report.v2', '%macro reportXv2(arg);')).toBe(
-      '%report.v2($1)'
+  it('excludes files without a matching macro declaration', async () => {
+    await expect(body('report.v2', '%macro reportXv2(arg);')).rejects.toBe(
+      'No VS Code snippets has been found.'
     )
   })
 
@@ -176,7 +176,7 @@ describe('snippet signatures', () => {
     const snippets = JSON.parse(
       await readFile(path.join(root, 'output.json'), 'utf8')
     )
-    expect(snippets.brief.description).toEqual(['Explanation continued'])
+    expect(snippets.brief.description).toEqual('Explanation continued')
   })
 
   it.each([
@@ -190,11 +190,7 @@ describe('snippet signatures', () => {
       const snippets = JSON.parse(
         await readFile(path.join(root, 'output.json'), 'utf8')
       )
-      expect(snippets.param.description).toEqual([
-        '\r',
-        'Params:',
-        '-value Details'
-      ])
+      expect(snippets.param.description).toEqual('Params:\n- value Details')
     }
   )
 
@@ -207,7 +203,7 @@ describe('snippet signatures', () => {
     const snippets = JSON.parse(
       await readFile(path.join(root, 'output.json'), 'utf8')
     )
-    expect(snippets.brief.description).toEqual(['Explanation'])
+    expect(snippets.brief.description).toEqual('Explanation')
   })
 
   it.each([
@@ -220,9 +216,9 @@ describe('snippet signatures', () => {
     const snippets = JSON.parse(
       await readFile(path.join(root, 'output.json'), 'utf8')
     )
-    expect(snippets.brief.description).toEqual([
+    expect(snippets.brief.description).toEqual(
       source.includes('continued') ? 'Explanation continued' : 'Explanation'
-    ])
+    )
   })
 
   it('generates signature snippets and fallback through the public CLI', async () => {
@@ -271,20 +267,16 @@ describe('snippet signatures', () => {
     )
     expect(snippets.actual).toEqual({
       prefix: '%actual',
-      body: '%actual(${1:one})',
-      description: []
+      body: '%actual(${1:one}, option = ${2:option})',
+      description: ''
     })
-    expect(snippets.plain).toEqual({
-      prefix: '%plain',
-      body: '%plain($1)',
-      description: []
-    })
+    expect(snippets.plain).toBeUndefined()
   })
 
   it('does not parse declarations inside unterminated comments', async () => {
-    expect(await body('unfinished', '/* %macro unfinished(fake);')).toBe(
-      '%unfinished($1)'
-    )
+    await expect(
+      body('unfinished', '/* %macro unfinished(fake);')
+    ).rejects.toBe('No VS Code snippets has been found.')
   })
 
   it('falls back for positional parameters after keyword parameters', async () => {
@@ -302,7 +294,7 @@ describe('snippet signatures', () => {
   it('preserves an entirely quoted keyword default as an optional parameter', async () => {
     expect(
       await body('quoteddefault', '%macro quoteddefault(option="value");')
-    ).toBe('%quoteddefault($0)')
+    ).toBe('%quoteddefault(option = ${1:option})')
   })
 
   it.each(['a,', ',a', 'a,,b', ','])(
@@ -341,7 +333,7 @@ describe('snippet signatures', () => {
         'commented',
         '%macro/* gap */ commented( first /*note*/, %* hi; second, opt=1 );'
       )
-    ).toBe('%commented(${1:first}, ${2:second})')
+    ).toBe('%commented(${1:first}, ${2:second}, opt = ${3:opt})')
   })
 
   it('reads starred backslash Doxygen brief and parameter tags', async () => {
@@ -353,12 +345,38 @@ describe('snippet signatures', () => {
     const snippets = JSON.parse(
       await readFile(path.join(root, 'output.json'), 'utf8')
     )
-    expect(snippets.doxy.description).toEqual([
-      'Summary continued',
-      '\r',
-      'Params:',
-      '-value Details'
-    ])
+    expect(snippets.doxy.description).toEqual(
+      'Summary continued\n\nParams:\n- value Details'
+    )
+  })
+
+  it.each(['<h4> Example </h4>', '%put example;'])(
+    'does not include an example following a parameter description: %s',
+    async (example) => {
+      await writeFile(
+        path.join(root, 'macros', 'docs.sas'),
+        `/**\n * @param value explanation\n * ${example}\n * omitted\n */\n%macro docs(value);`
+      )
+      await generateSnippets([path.join(root, 'macros')], 'output.json')
+      const snippets = JSON.parse(
+        await readFile(path.join(root, 'output.json'), 'utf8')
+      )
+      expect(snippets.docs.description).toBe('Params:\n- value explanation')
+    }
+  )
+
+  it('includes wrapped parameter descriptions through the final line before the comment closes', async () => {
+    await writeFile(
+      path.join(root, 'macros', 'wrapped.sas'),
+      '/**\n * @brief Summary\n * @param first Initial words\n *   continued words\n * @param second More words\n *   final words */\n%macro wrapped(first, second=); %mend;'
+    )
+    await generateSnippets([path.join(root, 'macros')], 'output.json')
+    const snippets = JSON.parse(
+      await readFile(path.join(root, 'output.json'), 'utf8')
+    )
+    expect(snippets.wrapped.description).toBe(
+      'Summary\n\nParams:\n- first Initial words continued words\n- second More words final words'
+    )
   })
 
   it('includes multiline brief text and preserves parameter descriptions', async () => {
@@ -376,18 +394,15 @@ describe('snippet signatures', () => {
     const snippets = JSON.parse(
       await readFile(path.join(root, 'output.json'), 'utf8')
     )
-    expect(snippets.docs.description).toEqual([
-      'First line second line',
-      '\r',
-      'Params:',
-      '-value description'
-    ])
+    expect(snippets.docs.description).toEqual(
+      'First line second line\n\nParams:\n- value description'
+    )
   })
 
   it('preserves masked quote characters in macro quoting', async () => {
     expect(
       await body('mask', "%macro mask(x, y=%str(%'), z=); %put 'later'; %mend;")
-    ).toBe('%mask(${1:x})')
+    ).toBe('%mask(${1:x}, y = ${2:y}, z = ${3:z})')
   })
 
   it('falls back for an unparseable matching declaration', async () => {
@@ -402,7 +417,7 @@ describe('snippet signatures', () => {
     )
     expect(
       await body('beta', '%macro beta(x, optional=) / des="test"; %mend;')
-    ).toBe('%beta(${1:x})')
+    ).toBe('%beta(${1:x}, optional = ${2:optional})')
   })
 
   it('handles nested and masked punctuation in keyword defaults', async () => {
@@ -412,7 +427,9 @@ describe('snippet signatures', () => {
         `%macro mix(first, opt=%str(a,%(b%)), other="x,y)", second=);
 %mend;`
       )
-    ).toBe('%mix(${1:first})')
+    ).toBe(
+      '%mix(${1:first}, opt = ${2:opt}, other = ${3:other}, second = ${4:second})'
+    )
   })
 
   it('falls back when execution-time quoting contains a declaration', async () => {
@@ -445,9 +462,9 @@ describe('snippet signatures', () => {
     ).toBe('%demo(${1:real})')
   })
 
-  it('uses named positional parameters without inserting keyword defaults', async () => {
+  it('uses named positional and keyword parameters without inserting defaults', async () => {
     expect(
       await body('Report', '%macro report(data, column, debug=0); %mend;')
-    ).toBe('%Report(${1:data}, ${2:column})')
+    ).toBe('%Report(${1:data}, ${2:column}, debug = ${3:debug})')
   })
 })

@@ -15,7 +15,7 @@
 
 **/
 
-%macro example(msg);
+%macro macro2(msg);
 
   %let testvar=%sysfunc(ranuni(0));
 
@@ -24,4 +24,4 @@
     putlog msg=;
   run;
 
-%mend example ;
+%mend macro2 ;

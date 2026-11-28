@@ -71,55 +71,31 @@ describe('sasjs snippets', () => {
     const expectedSnippets = {
       macro2: {
         prefix: '%macro2',
-        body: '%macro2($1)',
-        description: [
-          'Macro 2 with uppercase @BRIEF',
-          '\r',
-          'Params:',
-          '-msg The message to be printed',
-          '-indlm= ( ) Uppercase @PARAM',
-          '-outdlm= ( ) Uppercase [OUT]',
-          '-outdlm= ( ) No space after @param',
-          '-outdlm= ( ) No space after [out]',
-          '-outdlm= ( ) No space after @param and [out]',
-          '-scopeds= () with [in,out]',
-          '-anything= () with [anything]'
-        ]
+        body: '%macro2(${1:msg})',
+        description:
+          'Macro 2 with uppercase @BRIEF\n\nParams:\n- msg The message to be printed\n- indlm= ( ) Uppercase @PARAM\n- outdlm= ( ) Uppercase [OUT]\n- outdlm= ( ) No space after @param\n- outdlm= ( ) No space after [out]\n- outdlm= ( ) No space after @param and [out]\n- scopeds= () with [in,out]\n- anything= () with [anything]'
       },
       badMacro: {
         prefix: '%badMacro',
-        body: '%badMacro($1)',
-        description: []
+        body: '%badMacro($0)',
+        description: ''
       },
       example: {
         prefix: '%example',
         body: '%example(${1:msg})',
-        description: [
-          'An example macro',
-          '\r',
-          'Params:',
-          '-msg The message to be printed'
-        ]
+        description:
+          'An example macro\n\nParams:\n- msg The message to be printed'
       },
       subMacro: {
         prefix: '%subMacro',
-        body: '%subMacro($1)',
-        description: [
-          'A sub macro',
-          '\r',
-          'Params:',
-          '-msg The message to be printed'
-        ]
+        body: '%subMacro(${1:msg})',
+        description: 'A sub macro\n\nParams:\n- msg The message to be printed'
       },
       subSubMacro: {
         prefix: '%subSubMacro',
-        body: '%subSubMacro($1)',
-        description: [
-          'A sub sub macro',
-          '\r',
-          'Params:',
-          '-msg The message to be printed'
-        ]
+        body: '%subSubMacro(${1:msg})',
+        description:
+          'A sub sub macro\n\nParams:\n- msg The message to be printed'
       }
     }
 
