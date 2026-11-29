@@ -3235,7 +3235,7 @@ const routeRequest = async (
   // empty name - falling through to "not part of the API" would answer a 404 the
   // server never gives
   const askedForFile = webTier && request.method === 'GET' && namedFile
-  const askedForProgram = /^\/StoredProgram$/i.test(path) && namedProgram
+  const askedForProgram = webTier && namedProgram
 
   // A request naming both is refused before either branch is chosen, in the
   // server's own words - by parameter, and before either tier or method is
@@ -3247,9 +3247,16 @@ const routeRequest = async (
 
   // Mirror the sasjs/server Viya mock stub in routes/web/sasviya-web.ts: this
   // literal does not execute a program and that router has no auth/run-grant
-  // guard. Server startup disallows MOCK_SERVERTYPE in server mode; the real
+  // guard. It answers only a POST that names no program - one that does is the
+  // run above, on either spelling of the tier, exactly as the server hands a
+  // program request to the execute route before its web router can answer it.
+  // Server startup disallows MOCK_SERVERTYPE in server mode; the real
   // /StoredProgram and /SASjsApi/stp/execute routes remain separately guarded.
-  if (/^\/SASJobExecution$/i.test(path) && request.method === 'POST')
+  if (
+    /^\/SASJobExecution$/i.test(path) &&
+    request.method === 'POST' &&
+    !namedProgram
+  )
     return json({ test: 'test' }, 200)
 
   const apiPath = sas9Run
