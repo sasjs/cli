@@ -111,7 +111,9 @@ const loadWorker = (
   // files from source, so the worker here answers with the code the site ships.
   ;(global as any).importScripts = (path: string) => {
     imported.push(path)
-    if (path.includes('md5')) return
+    // the hash assets declare their functions on the worker's global, which this
+    // harness does not model; nothing here hashes
+    if (path.includes('md5') || path.includes('sha.js')) return
     if (path.includes('api-browser')) return require(apiBrowserBuild())
     if (path.includes('lint-browser')) {
       if (options.skipLint) return

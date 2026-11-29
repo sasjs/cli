@@ -13,9 +13,11 @@
  *
  * CONTRACT. A stored program gets what the server's generated wrapper gives it:
  * the request parameters as module-scope consts (`_program` included), the
- * uploaded tables as `_WEBIN_*` refs, `fs`/`path`/`crypto` from require(),
- * `Buffer`, and `_webout` / `weboutPath` / `_SASJS_WEBOUT_HEADERS`. Two ways to
- * answer a request:
+ * uploaded tables as `_WEBIN_*` refs, `fs`/`path`/`crypto` from require() (with
+ * or without a `node:` prefix, as in node), `Buffer`, and `_webout` /
+ * `weboutPath` / `_SASJS_WEBOUT_HEADERS`. `crypto` serves `createHash` for md5,
+ * sha1 and sha256; a bare `digest()` answers a Buffer, as node's does. Two ways
+ * to answer a request:
  *
  *   1. text - assign `_webout`, or write a string to `weboutPath`;
  *   2. bytes - write an ArrayBuffer, a TypedArray or a Buffer to `weboutPath`,
@@ -38,7 +40,8 @@
  * encoding returns a string for either, as node does.
  */
 
-if (typeof importScripts === 'function') importScripts('host/md5.js')
+if (typeof importScripts === 'function')
+  importScripts('host/md5.js', 'host/sha.js')
 
 // ---------------------------------------------------------------- posix path
 const P = {
@@ -1048,10 +1051,52 @@ const FS = {
   }
 }
 
+/**
+ * node accepts the name in any case and with the separators the OpenSSL names
+ * carry (`SHA-256`, `sha2-256`), so the lookup is by the stripped, lowercased
+ * name and the aliases map onto the three functions the host computes - and
+ * only the spellings node itself accepts, so a name this host answers cannot
+ * be one a server would refuse. The globals are read here rather than at load,
+ * so a host that has not imported the hashes still boots and names the gap
+ * when one is asked for.
+ */
+const hashFunction = (alg) => {
+  switch (String(alg).toLowerCase().replace(/[-_]/g, '')) {
+    case 'md5':
+      return MD5
+    case 'sha1':
+      return SHA1
+    case 'sha2256':
+    case 'sha256':
+      return SHA256
+    default:
+      return null
+  }
+}
+
+/**
+ * node answers `digest()` with a Buffer, and `digest(enc)` by decoding those
+ * same bytes in that encoding - so both go through this host's Buffer, which
+ * is where base64, base64url, latin1 and the rest already live and where an
+ * unknown encoding is refused with node's message. A service that writes a bare
+ * digest to weboutPath gets bytes here, as it gets bytes on the server.
+ */
+const encodeDigest = (hex, enc) => {
+  const bytes = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < bytes.length; i++)
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return enc === undefined ? asBuffer(bytes) : asBuffer(bytes).toString(enc)
+}
+
 const CRYPTO = {
+  /**
+   * node's createHash, synchronous: md5, sha1 and sha256, which are the three
+   * the host computes. `md5` is what a hash of a stored table answers with;
+   * sha1/sha256 are what a service minting an id reaches for.
+   */
   createHash(alg) {
-    if (String(alg).toLowerCase() !== 'md5')
-      throw new Error(`Unsupported hash in browser host: ${alg}`)
+    const compute = hashFunction(alg)
+    if (!compute) throw new Error(`Unsupported hash in browser host: ${alg}`)
     let buf = ''
     return {
       update(s) {
@@ -1059,15 +1104,17 @@ const CRYPTO = {
         return this
       },
       digest(enc) {
-        const hex = MD5(buf)
-        return enc === 'hex' ? hex : hex
+        return encodeDigest(compute(buf), enc)
       }
     }
   }
 }
 
 const requireShim = (name) => {
-  switch (name) {
+  // `node:path` and `path` are the same module to node, and the services are
+  // node programs, so the scheme is stripped before the lookup - the error
+  // still names what the service asked for
+  switch (String(name).replace(/^node:/, '')) {
     case 'path':
       return P
     case 'fs':
