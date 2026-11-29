@@ -2193,11 +2193,11 @@ const viyaRequest = async (request, url, path, inherited, generation) => {
       if (registrations.length && !members) {
         answer.body.memberCount += registrations.length
       } else if (registrations.length) {
-        // The package ignores start and truncates before returning. Re-read its
-        // complete physical listing, then page the combined collection once.
+        // Fetch the complete physical listing from the beginning, then page
+        // physical members and registered jobs together exactly once.
         const physical = await API.dispatchViya(VIYA_SERVICES, 'GET', path, {
           ...apiRequest,
-          query: { ...query, limit: 0 }
+          query: { ...query, start: 0, limit: 0 }
         })
         // getFileUri selects the first name match without checking its type;
         // job lookup filters by type, so physical members must precede jobs.

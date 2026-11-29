@@ -106,6 +106,25 @@ describe('sasjs format released formatter integration', () => {
     }
   )
 
+  it('preserves multiword macro arguments while formatting on repeated CLI runs', () => {
+    const input = fs.readFileSync(
+      path.join(__dirname, 'fixtures/multiword-author.sas'),
+      'utf8'
+    )
+    const expected = fs.readFileSync(
+      path.join(__dirname, 'fixtures/multiword-author.expected.sas'),
+      'utf8'
+    )
+    fs.writeFileSync(file, input)
+    expect(run().status).toBe(0)
+    const output = fs.readFileSync(file, 'utf8')
+    expect(output).toBe(expected)
+    expect(output).not.toBe(input)
+    expect(run().status).toBe(0)
+    expect(fs.readFileSync(file, 'utf8')).toBe(output)
+    expect(run('--check').status).toBe(0)
+  })
+
   it('keeps standalone calls separate and preserves header sample indentation', () => {
     const original = `/**\n  @file regression.sas\n  @example\n      %let x = 1;\n        proc sql; quit;\n**/\n%mp_assert(\n  iftrue=(%mf_existfunction(CAT)=1),\n  desc=Checking if CAT function exists,\n  outds=work.test_results\n)\n\n%mp_assert(\n  iftrue=(%mf_existfunction(DOG)=0),\n  desc=Checking DOG function does not exist,\n  outds=work.test_results\n)\n%let x=1;\n`
     fs.writeFileSync(file, original)
