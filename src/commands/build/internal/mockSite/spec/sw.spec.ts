@@ -5556,7 +5556,7 @@ describe('service worker host', () => {
       }
     })
 
-    it.each(['/StoredProgram', '/SASStoredProcess/do'])(
+    it.each(['/StoredProgram', '/SASJobExecution', '/SASStoredProcess/do'])(
       'does not run the body program when %s query program is empty',
       async (tier) => {
         const worker = seeded()
@@ -5593,6 +5593,8 @@ describe('service worker host', () => {
     it.each([
       ['/StoredProgram', 'GET'],
       ['/StoredProgram', 'POST'],
+      ['/SASJobExecution', 'GET'],
+      ['/SASJobExecution', 'POST'],
       ['/SASStoredProcess/do', 'POST']
     ])(
       'rejects duplicate custom URL names without running on %s %s',
@@ -5624,16 +5626,31 @@ describe('service worker host', () => {
       }
     )
 
-    it('does not execute programs on the SASJobExecution tier', async () => {
+    it('runs a program named on the SASJobExecution tier, by either method', async () => {
+      // the estate spelling is the address a Viya build bakes its service links
+      // into, so a `_program` there runs exactly as on /StoredProgram - the
+      // configurator's link is a GET, spelled with the trailing slash the
+      // estate's own web app uses
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/nowrun.js')]: "_webout = 'ran'"
+      })
+      const path = `/SASJobExecution/?_program=${appLoc}/services/public/nowrun`
+      const get = await worker.dispatch(path)
+      expect(get.status).toBe(200)
+      expect(await get.text()).toBe('ran')
+      const post = await worker.dispatch(path, { method: 'POST' })
+      expect(post.status).toBe(200)
+      expect(await post.text()).toBe('ran')
+    })
+
+    it('still stubs a SASJobExecution POST that names no program', async () => {
       const worker = seeded()
       await worker.runtime.load({
         [drivePath('services/public/notrun.js')]:
           "fs.writeFileSync('/sasjs/drive/files/notrun.txt', 'executed')"
       })
-      const path = `/SASJobExecution?_program=${appLoc}/services/public/notrun`
-      const get = await worker.dispatch(path)
-      expect(get.status).toBe(404)
-      const post = await worker.dispatch(path, { method: 'POST' })
+      const post = await worker.dispatch('/SASJobExecution', { method: 'POST' })
       expect(post.status).toBe(200)
       expect(await post.json()).toEqual({ test: 'test' })
       expect(await worker.runtime.driveStore.exists('/notrun.txt')).toBe(false)
