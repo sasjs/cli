@@ -118,7 +118,7 @@ const password = new URLSearchParams({
 }).toString()
 const queries = {
   'GET /compute/contexts': {
-    filter: "eq(name,'Compute Reusable')",
+    filter: "eq(name,'SASjs Mock context')",
     limit: '10000'
   },
   'GET /compute/sessions/{}/jobs/{}/log/content': { limit: '1000', start: '0' },
@@ -358,6 +358,52 @@ async function main() {
       await sleep(50)
     }
     assert.equal(controlled.controlled, true)
+    // Exercise the generated site's real worker and published formatter bundles
+    // with an original regression fixture, not a mocked formatter or response.
+    const source = fs.readFileSync(
+      path.join(
+        __dirname,
+        '../../../../format/spec/fixtures/multiword-author.sas'
+      ),
+      'utf8'
+    )
+    const expectedFormatted = fs.readFileSync(
+      path.join(
+        __dirname,
+        '../../../../format/spec/fixtures/multiword-author.expected.sas'
+      ),
+      'utf8'
+    )
+    const beforeFormat = events.length
+    const formatted = await ev(`(async () => {
+      const format = async code => {
+        const response = await fetch('/SASjsApi/code/format', {
+          method: 'POST', headers: {'content-type': 'application/json'},
+          body: JSON.stringify({code, layout: true})
+        });
+        if (!response.ok) throw Error('format status ' + response.status);
+        return response.json();
+      };
+      const first = await format(${JSON.stringify(source)});
+      return {first, second: await format(first)};
+    })()`)
+    assert.equal(formatted.first, expectedFormatted)
+    assert.notEqual(formatted.first, source)
+    assert.equal(formatted.second, formatted.first)
+    assert.equal(
+      events
+        .slice(beforeFormat)
+        .filter(
+          (e) =>
+            e.url.endsWith('/SASjsApi/code/format') &&
+            e.fromServiceWorker &&
+            e.status === 200
+        ).length,
+      2
+    )
+    console.log(
+      'PASS multiword argument formatting and idempotence through generated worker'
+    )
     // Exercise the unchanged, installed adapter in the controlled page, not a
     // hand-written approximation of its JES protocol.
     const beforeAdapter = events.length

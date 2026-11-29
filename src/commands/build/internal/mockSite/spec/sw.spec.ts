@@ -2087,6 +2087,37 @@ describe('service worker host', () => {
       }
     )
 
+    it('preserves multiword macro arguments while formatting and on a second pass', async () => {
+      const worker = loadWorker('/demo')
+      worker.runtime.load({})
+      const format = async (code: string) => {
+        const response = await worker.dispatch(
+          '/demo/SASjsApi/code/format',
+          runRequest({ code })
+        )
+        expect(response.status).toBe(200)
+        return (await response.json()) as string
+      }
+      const input = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          '../../../../format/spec/fixtures/multiword-author.sas'
+        ),
+        'utf8'
+      )
+      const expected = fs.readFileSync(
+        path.resolve(
+          __dirname,
+          '../../../../format/spec/fixtures/multiword-author.expected.sas'
+        ),
+        'utf8'
+      )
+      const output = await format(input)
+      expect(output).toBe(expected)
+      expect(output).not.toBe(input)
+      expect(await format(output)).toBe(output)
+    })
+
     it('reports missing language data instead of silently returning the input', async () => {
       ;(global as any).__languageMissing = true
       const worker = loadWorker('/missing')
@@ -7225,7 +7256,8 @@ describe('registered Viya browser jobs', () => {
     const missing = await worker.dispatch(
       `/jobDefinitions/definitions/${encodeURIComponent(program)}`
     )
-    expect(missing.status).toBe(501)
+    // API 0.52 returns not found for a definition absent from the drive.
+    expect(missing.status).toBe(404)
     const other = await worker.dispatch(
       '/jobExecution/jobs',
       runRequest({
@@ -8030,6 +8062,14 @@ describe('the Viya corpus, replayed in the worker', () => {
     /** One case through the worker, compared with what the estate captured. */
     const replay = async (item: (typeof VIYA_CORPUS)[number]) => {
       const declared = VIYA_OVERLAY[item.route]
+
+      // The package can synthesize SYSJOBID only when explicitly enabled by a
+      // host. This worker does not opt in, and cannot reproduce a real SYSCC.
+      if (item.route === 'GET /compute/sessions/{}/variables/{}') {
+        notReplayed[item.route] =
+          'this host does not opt in to synthetic SYSJOBID'
+        return
+      }
 
       // a decline is the dispatcher's decision, and the host answers more than
       // the dispatcher does: only a route the host has no decision about is
