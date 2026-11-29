@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { getWeboutPrelude } from '@sasjs/utils'
@@ -1574,11 +1575,13 @@ webout('CLOSE')`
 
   /**
    * The shims a service reaches for are node's, refusals included: a mock that
-   * answered a copy from a missing file with an empty file, or accepted
-   * `createHash('sha256')`, would let a service pass here and fail on the server.
+   * answered a copy from a missing file with an empty file, or a hash it does
+   * not compute with one that looks plausible, would let a service pass here
+   * and be wrong wherever it is really run.
    */
   it("refuses what the fs, path and crypto shims refuse, with node's words", () => {
     const runtime = loadRuntime()
+    loadHashes()
 
     const failure = (code: string) => runtime.run({ code }).error
 
@@ -1594,11 +1597,21 @@ webout('CLOSE')`
     expect(failure("fs.writeFileSync('/x.csv', 'x', { flag: 'r' })")).toMatch(
       /Unsupported flag 'r' in the browser host/
     )
-    expect(failure("require('crypto').createHash('sha256')")).toMatch(
-      /Unsupported hash in browser host: sha256/
+    expect(failure("require('crypto').createHash('sha512')")).toMatch(
+      /Unsupported hash in browser host: sha512/
     )
+    expect(
+      failure(
+        "require('crypto').createHash('md5').update('x').digest('nonsense')"
+      )
+    ).toMatch(/Unknown encoding: nonsense/)
     expect(failure("require('net')")).toMatch(
       /Cannot find module 'net' in the browser runtime host/
+    )
+    // the specifier is named as the service wrote it, so a prefixed miss reads
+    // the same way a bare one does
+    expect(failure("require('node:net')")).toMatch(
+      /Cannot find module 'node:net' in the browser runtime host/
     )
   })
 
@@ -1625,23 +1638,114 @@ webout('CLOSE')`
     })
   })
 
-  it('hashes with the md5 the worker imports, as node does', () => {
+  /**
+   * The hash assets declare their functions in the global scope of the worker
+   * that imports them; a jest module would hide them, so they are evaluated the
+   * way the worker does - which is also what makes these the real digests
+   * rather than stubs that merely agree with themselves.
+   */
+  const loadHashes = () => {
+    const load = (asset: string, names: string[]) => {
+      const source = fs.readFileSync(
+        path.join(__dirname, '..', 'assets', asset),
+        'utf8'
+      )
+      Object.assign(
+        global as any,
+        new Function(`${source}\nreturn { ${names.join(', ')} }`)()
+      )
+    }
+    load('md5.js', ['MD5'])
+    load('sha.js', ['SHA1', 'SHA256'])
+  }
+
+  /** Runs one createHash chain in the host and answers the webout. */
+  const hashInHost = (runtime: any, alg: string, text: string, enc: string) =>
+    runtime.run({
+      code: [
+        "const { createHash } = require('node:crypto')",
+        `_webout = createHash(${JSON.stringify(alg)})`,
+        `  .update(${JSON.stringify(text)})`,
+        `  .digest(${JSON.stringify(enc)})`
+      ].join('\n')
+    }).webout
+
+  it('hashes with the md5, sha1 and sha256 the worker imports, as node does', () => {
     const runtime = loadRuntime()
-    // md5.js declares its hash in the global scope of the worker that imports
-    // it; a jest module would hide it, so it is evaluated the way the worker
-    // does - which is also what makes this the real md5 rather than a stub
-    const source = fs.readFileSync(
-      path.join(__dirname, '..', 'assets', 'md5.js'),
-      'utf8'
+    loadHashes()
+
+    // 'abc' is one block, the empty string is a digest of nothing, and the long
+    // inputs cross both the padding boundary and the multi-block chaining
+    const texts = [
+      'abc',
+      '',
+      'The quick brown fox jumps over the lazy dog',
+      'x'.repeat(64),
+      'x'.repeat(400)
+    ]
+
+    for (const [hostAlg, nodeAlg] of [
+      ['md5', 'md5'],
+      ['sha1', 'sha1'],
+      ['sha256', 'sha256']
+    ]) {
+      for (const text of texts) {
+        const expected = crypto.createHash(nodeAlg).update(text).digest('hex')
+        expect(hashInHost(runtime, hostAlg, text, 'hex')).toBe(expected)
+      }
+    }
+  })
+
+  it('answers the hash names and encodings node answers', () => {
+    const runtime = loadRuntime()
+    loadHashes()
+
+    // every spelling node's own createHash accepts for the three the host
+    // computes; a name node refuses is refused here too (see the case above)
+    for (const [name, nodeAlg] of [
+      ['MD5', 'md5'],
+      ['sha1', 'sha1'],
+      ['SHA-1', 'sha1'],
+      ['sha256', 'sha256'],
+      ['SHA-256', 'sha256'],
+      ['sha2-256', 'sha256']
+    ]) {
+      expect(hashInHost(runtime, name, 'abc', 'hex')).toBe(
+        crypto.createHash(nodeAlg).update('abc').digest('hex')
+      )
+    }
+
+    // the digest encoding is honoured rather than always answered as hex. It is
+    // the host Buffer's own decode, so the bytes read as node's do - checked
+    // here through a Buffer, whose typing covers the encodings digest()'s
+    // signature does not name
+    const nodeBytes = crypto.createHash('sha1').update('abc').digest()
+    for (const enc of ['base64', 'base64url', 'latin1'] as const) {
+      expect(hashInHost(runtime, 'sha-1', 'abc', enc)).toBe(
+        (Buffer.from(nodeBytes) as any).toString(enc)
+      )
+    }
+
+    // a bare digest() is a Buffer in node, not hex - a service writing one to
+    // weboutPath must get bytes here as it gets bytes on the server
+    expect(
+      runtime.run({
+        code: [
+          "const sum = require('crypto').createHash('md5').update('abc').digest()",
+          '_webout = JSON.stringify({',
+          "  hex: sum.toString('hex'),",
+          '  bytes: ArrayBuffer.isView(sum),',
+          '  length: sum.length',
+          '})'
+        ].join('\n')
+      }).webout
+    ).toBe(
+      JSON.stringify({
+        hex: crypto.createHash('md5').update('abc').digest('hex'),
+        bytes: true,
+        length: 16
+      })
     )
-    ;(global as any).MD5 = new Function(`${source}\nreturn MD5`)()
-
-    const result = runtime.run({
-      code: "_webout = require('crypto').createHash('md5').update('abc').digest('hex')"
-    })
-
-    // md5('abc'), the digest node gives for the same call
-    expect(result.webout).toBe('900150983cd24fb0d6963f7d28e17f72')
   })
 
   it('reports a write that fails through the callback node hands it', () => {

@@ -1463,6 +1463,7 @@ export async function buildMockSite(target: Target): Promise<MockSiteResult> {
   fs.mkdirSync(hostFolder, { recursive: true })
   for (const asset of [
     'md5.js',
+    'sha.js',
     'runtime-core.js',
     'persist.js',
     'intercept.js',

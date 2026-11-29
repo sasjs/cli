@@ -806,6 +806,7 @@ describe('browser-hosted build', () => {
 
     for (const asset of [
       'md5.js',
+      'sha.js',
       'runtime-core.js',
       'persist.js',
       'intercept.js',
