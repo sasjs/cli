@@ -3726,6 +3726,78 @@ describe('service worker host', () => {
     }
   })
 
+  it('keeps non-string fs module names scoped to the current run', async () => {
+    const worker = seeded()
+    worker.runtime.load({
+      [drivePath('services/public/hold-coerced-fs.js')]: `
+        globalThis.__coercedHeldTokenPath = _SASJS_TOKENFILE;
+        globalThis.__coercedHeldReady();
+        await globalThis.__coercedHeldRelease;
+        _webout = 'done';`,
+      [drivePath('services/public/inspect-coerced-fs.js')]: `
+        const other = globalThis.__coercedHeldTokenPath;
+        let conversions = 0;
+        const names = [new String('node:fs'), new String('fs'),
+          { [Symbol.toPrimitive]: () => 'node:fs' },
+          { toString: () => 'fs' },
+          { [Symbol.toPrimitive]: () => ++conversions === 1 ? 'fs' : 'path' }];
+        const results = names.map(name => {
+          const mod = require(name);
+          let read;
+          try { mod.readFileSync(other, 'utf8'); read = 'accessible'; } catch (e) { read = e.code; }
+          return { same: mod === fs, read, exists: mod.existsSync(other) };
+        });
+        let changingConversions = 0;
+        const changing = { [Symbol.toPrimitive]: () => ++changingConversions === 1 ? 'path' : 'fs' };
+        const changingPath = require(changing).dirname('/a/b');
+        _webout = JSON.stringify({ results, conversions, changingConversions, changingPath,
+          path: require('node:path').dirname('/a/b'),
+          coercedPath: require(new String('path')).dirname('/a/b'),
+          crypto: typeof require('crypto').createHash });`
+    })
+    let ready!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    ;(global as any).__coercedHeldReady = ready
+    ;(global as any).__coercedHeldRelease = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const who = worker.message({ type: 'sasjs-as', username: 'sasjsadmin' })
+    await who.pending
+    const path = (name: string) =>
+      '/SASjsApi/stp/execute?_program=' +
+      encodeURIComponent(`${appLoc}/services/public/${name}`)
+    const held = worker.dispatch(path('hold-coerced-fs'), {
+      headers: { authorization: 'Bearer ' + who.replies[0].accessToken }
+    })
+    try {
+      await started
+      const response = await worker.dispatch(path('inspect-coerced-fs'))
+      const result = await response.json()
+      expect({ status: response.status, error: result.error }).toEqual({
+        status: 200,
+        error: undefined
+      })
+      expect(result.results).toEqual(
+        Array(5).fill({ same: true, read: 'ENOENT', exists: false })
+      )
+      expect(result.conversions).toBe(1)
+      expect(result.changingConversions).toBe(1)
+      expect(result.changingPath).toBe('/a')
+      expect(result.path).toBe('/a')
+      expect(result.coercedPath).toBe('/a')
+      expect(result.crypto).toBe('function')
+    } finally {
+      release()
+      await held
+      delete (global as any).__coercedHeldTokenPath
+      delete (global as any).__coercedHeldReady
+      delete (global as any).__coercedHeldRelease
+    }
+  })
+
   it('runs code carried by a code/execute request', async () => {
     const { dispatch } = seeded()
 

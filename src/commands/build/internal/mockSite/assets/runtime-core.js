@@ -1525,8 +1525,14 @@ const runProgram = ({
     if (callback) return callback(error)
     throw error
   }
-  const runRequire = (name) =>
-    name === 'fs' || name === 'node:fs' ? runFS : requireShim(name)
+  const runRequire = (name) => {
+    // Coerce once, before routing, as requireShim historically accepts non-strings.
+    // A second coercion could change an exotic object's module name to fs.
+    const moduleName = String(name)
+    return moduleName === 'fs' || moduleName === 'node:fs'
+      ? runFS
+      : requireShim(moduleName)
+  }
   FILES.set(weboutPath, '')
   FILES.set(headersPath, SEEDED_HEADERS)
   FILES.set(tokenFile, (execution && execution.headers) || '')
