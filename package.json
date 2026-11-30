@@ -55,7 +55,7 @@
     "registry": "https://registry.npmjs.org"
   },
   "dependencies": {
-    "@sasjs/adapter": "6.2.0",
+    "@sasjs/adapter": "6.2.1",
     "@sasjs/api": "0.52.1",
     "@sasjs/core": "7.1.12",
     "@sasjs/lint": "5.5.11",
