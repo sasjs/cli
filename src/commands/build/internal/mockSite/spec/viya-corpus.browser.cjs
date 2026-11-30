@@ -245,7 +245,7 @@ async function main() {
       ],
       {
         stdio: ['ignore', 'ignore', 'pipe'],
-        env: { ...process.env, TMPDIR: root }
+        env: { ...process.env, TMPDIR: process.env.CHROMIUM_TMPDIR || root }
       }
     )
     chrome.stderr.on('data', (b) => {
@@ -282,7 +282,10 @@ async function main() {
       if (m.method === 'Network.requestWillBeSent') {
         const request = {
           url: m.params.request.url,
-          method: m.params.request.method
+          method: m.params.request.method,
+          hasAuthorization: Object.keys(m.params.request.headers).some(
+            (name) => name.toLowerCase() === 'authorization'
+          )
         }
         allRequests.push(request)
         reqs.set(m.params.requestId, request)
@@ -444,6 +447,163 @@ async function main() {
     console.log(
       'PASS unchanged adapter JES debug and non-debug; log served by emulated worker'
     )
+    // Submit real adapter-generated CSV files through JES and read them in the twin.
+    const inputData = {
+      people: [
+        { NAME: 'Zoë, "Z"', COUNT: 3 },
+        { NAME: 'Ann', COUNT: 4 }
+      ],
+      settings: [{ KEY: 'theme', VALUE: 'dark' }]
+    }
+    const inputResult = await ev(`(async()=>{
+      const s = new SASjs.default({serverType:'SASVIYA', serverUrl:location.origin,
+        appLoc:'/Public/app/corpus', useComputeApi:false, runAsTask:true,
+        contextName:'Compute Reusable', debug:false});
+      return Promise.race([
+        s.request('services/inputs', ${JSON.stringify(inputData)}),
+        new Promise((_,reject)=>setTimeout(()=>reject(Error('adapter input timed out')), 20000))
+      ]);
+    })()`)
+    assert.deepEqual(inputResult, inputData)
+    console.log('PASS unchanged adapter JES input tables')
+    const beforeWeb = events.length
+    const webResult = await ev(`(async()=>{
+      const s = new SASjs.default({serverType:'SASVIYA', serverUrl:location.origin,
+        appLoc:'/Public/app/corpus', contextName:'Compute Reusable', debug:false});
+      return Promise.race([
+        s.request('services/inputs', ${JSON.stringify(inputData)}),
+        new Promise((_,reject)=>setTimeout(()=>reject(Error('adapter web input timed out')), 20000))
+      ]);
+    })()`)
+    assert.deepEqual(webResult, inputData)
+    const webCalls = events.slice(beforeWeb).filter((event) => {
+      const url = new URL(event.url)
+      return url.pathname === '/SASJobExecution/' && event.method === 'POST'
+    })
+    assert.equal(webCalls.length, 1)
+    assert.equal(webCalls[0].fromServiceWorker, true)
+    const webUrl = new URL(webCalls[0].url)
+    assert.equal(
+      webUrl.searchParams.get('__program'),
+      '/Public/app/corpus/services/inputs'
+    )
+    assert.equal(
+      webUrl.searchParams.get('_job'),
+      '/jobDefinitions/definitions//Public/app/corpus/services/inputs'
+    )
+    console.log('PASS unchanged adapter Viya web input tables')
+    const webDebugResult = await ev(`(async()=>{
+      const s = new SASjs.default({serverType:'SASVIYA', serverUrl:location.origin,
+        appLoc:'/Public/app/corpus', contextName:'Compute Reusable', debug:true});
+      return Promise.race([
+        s.request('services/inputs', ${JSON.stringify(inputData)}, {}, undefined, undefined, ['log']),
+        new Promise((_,reject)=>setTimeout(()=>reject(Error('adapter web debug timed out')), 20000))
+      ]).catch(e => ({ failure: JSON.stringify(e) }));
+    })()`)
+    if (webDebugResult.failure)
+      throw new Error(
+        webDebugResult.failure + ' ' + JSON.stringify(events.slice(beforeWeb))
+      )
+    assert.deepEqual(webDebugResult.result, inputData)
+    assert.match(webDebugResult.log, /JS mock \(not SAS\)/)
+    console.log('PASS unchanged adapter Viya web debug input tables')
+    // runAsTask on the web path (useComputeApi unset): adapter 6.2.1 appends
+    // `_executionTasks=true`, a `_sasjs_noop` dummy file and, in debug,
+    // `_debug=128` in the URL. An unregistered service travels as `_program`
+    // and runs as it did before job registration; a registered `_job` is
+    // refused, as sasjs/server refuses it for local JS jobs.
+    const beforeTask = events.length
+    const taskResult = await ev(`(async()=>{
+      const run = (debug, service) => {
+        const s = new SASjs.default({serverType:'SASVIYA', serverUrl:location.origin,
+          appLoc:'/Public/app/corpus', contextName:'Compute Reusable', runAsTask:true, debug});
+        return Promise.race([
+          s.request(service, null),
+          new Promise((_,reject)=>setTimeout(()=>reject(Error('runAsTask timed out')), 20000))
+        ]).catch(e => ({ failure: JSON.stringify(e) }));
+      };
+      return {
+        normal: await run(false, 'services/tasked'),
+        debug: await run(true, 'services/tasked'),
+        registered: await run(false, 'services/case')
+      };
+    })()`)
+    if (taskResult.normal.failure || taskResult.debug.failure)
+      throw new Error(
+        JSON.stringify(taskResult) +
+          ' ' +
+          JSON.stringify(events.slice(beforeTask))
+      )
+    assert.deepEqual(taskResult.normal, { tasked: true })
+    assert.deepEqual(taskResult.debug, { tasked: true })
+    // Adapter 6.2.1 resolves this 400 with the host's refusal text.
+    assert.match(
+      JSON.stringify(taskResult.registered),
+      /Unsupported Viya web-job request\./,
+      JSON.stringify(
+        events.slice(beforeTask).map((e) => [e.method, e.url, e.status])
+      )
+    )
+    assert.doesNotMatch(JSON.stringify(taskResult.registered), /"answer":42/)
+    const taskCalls = events.slice(beforeTask).filter((event) => {
+      const url = new URL(event.url)
+      return url.pathname === '/SASJobExecution/' && event.method === 'POST'
+    })
+    assert.equal(taskCalls.length, 3)
+    for (const call of taskCalls) {
+      assert.equal(call.fromServiceWorker, true)
+      assert.equal(
+        new URL(call.url).searchParams.get('_executionTasks'),
+        'true'
+      )
+    }
+    const [plainCall, debugCall, jobCall] = taskCalls.map((c) => new URL(c.url))
+    assert.equal(
+      plainCall.searchParams.get('_program'),
+      '/Public/app/corpus/services/tasked'
+    )
+    assert.equal(plainCall.searchParams.get('_debug'), null)
+    assert.equal(debugCall.searchParams.get('_debug'), '128')
+    assert.equal(
+      jobCall.searchParams.get('_job'),
+      '/jobDefinitions/definitions//Public/app/corpus/services/case'
+    )
+    assert.deepEqual(
+      taskCalls.map((c) => c.status),
+      [200, 200, 400]
+    )
+    console.log(
+      'PASS unchanged adapter Viya web runAsTask: _program default and debug run; registered _job refused'
+    )
+    const variants = [
+      { label: 'uploaded', data: { input: [{ value: 'file;upload' }] } },
+      {
+        label: 'large',
+        data: {
+          input: Array.from({ length: 6000 }, (_, i) => ({
+            value: `row-${i}-` + 'x'.repeat(90)
+          }))
+        }
+      }
+    ]
+    for (const { label, data } of variants) {
+      for (const debug of [false, true]) {
+        const result = await ev(`(async()=>{
+          const s = new SASjs.default({serverType:'SASVIYA', serverUrl:location.origin,
+            appLoc:'/Public/app/corpus', contextName:'Compute Reusable', debug:${debug}});
+          return Promise.race([
+            s.request('services/inputs', ${JSON.stringify(data)}),
+            new Promise((_,reject)=>setTimeout(()=>reject(Error('adapter variant timed out')), 20000))
+          ]).catch(e=>({failure:JSON.stringify(e)}));
+        })()`)
+        if (result.failure)
+          throw new Error(`${label} debug=${debug}: ${result.failure}`)
+        assert.deepEqual(result, data, `${label} debug=${debug}`)
+      }
+    }
+    console.log(
+      'PASS unchanged adapter Viya web large and uploaded inputs, debug and non-debug'
+    )
     const fetchInPage = async (method, url, body, type) => {
       const r = await ev(
         `(async()=>{const r=await fetch(${JSON.stringify(url)},{method:${JSON.stringify(method)},headers:${JSON.stringify(type ? { 'content-type': type } : {})},${body === undefined ? '' : `body:${JSON.stringify(body)},`}cache:'no-store'});return {status:r.status,emulated:r.headers.get('x-sasjs-emulated'),text:await r.text()}})()`
@@ -462,6 +622,97 @@ async function main() {
     )
     assert.equal(bootAuth.status, 200)
     assert.ok(bootAuth.body.refresh_token)
+    const beforeBearerDebug = events.length
+    const bearerDebug = await ev(`(async()=>{
+      const s = new SASjs.default({serverType:'SASVIYA', serverUrl:location.origin,
+        appLoc:'/Public/app/corpus', contextName:'Compute Reusable', debug:true});
+      return Promise.race([
+        s.request('services/case', null, {}, undefined,
+          {access_token:${JSON.stringify(bootAuth.body.access_token)}}, ['log']),
+        new Promise((_,reject)=>setTimeout(()=>reject(Error('bearer debug timed out')), 20000))
+      ]);
+    })()`)
+    assert.deepEqual(bearerDebug.result, { answer: 42 })
+    const bearerCalls = events.slice(beforeBearerDebug)
+    assert.ok(
+      bearerCalls.some(
+        (e) =>
+          new URL(e.url).pathname === '/SASJobExecution/' &&
+          e.method === 'POST' &&
+          e.hasAuthorization &&
+          e.fromServiceWorker
+      )
+    )
+    assert.ok(
+      bearerCalls.some(
+        (e) =>
+          new URL(e.url).searchParams.has('_fileid') &&
+          !e.hasAuthorization &&
+          e.fromServiceWorker
+      )
+    )
+    console.log('PASS unchanged adapter Viya web debug with matching bearer')
+    // Independent bearer identities; all fetches run inside the controlled page.
+    const restrictedAuth = await fetchInPage(
+      'POST',
+      '/SASLogon/oauth/token',
+      new URLSearchParams({
+        grant_type: 'password',
+        client_id: 'sas.cli',
+        username: 'sasjsuser',
+        password: 'Orion123'
+      }).toString(),
+      'application/x-www-form-urlencoded'
+    )
+    assert.equal(restrictedAuth.status, 200)
+    const security = await ev(`(async () => {
+      const call = async (url, token, init = {}) => {
+        const r = await fetch(url, { ...init, headers: { ...(init.headers || {}), authorization: 'Bearer ' + token } });
+        return { status: r.status, text: await r.text() };
+      };
+      const admin = ${JSON.stringify(bootAuth.body.access_token)};
+      const restricted = ${JSON.stringify(restrictedAuth.body.access_token)};
+      const uri = '/jobDefinitions/definitions/' + encodeURIComponent('/Public/app/corpus/services/case');
+      const debug = await call('/SASJobExecution?_job=' + uri + '&_debug=131', admin, { method: 'POST' });
+      const match = /src=(\\/SASJobExecution\\/\\?_fileid=[^>]+)><\\/iframe>/.exec(debug.text);
+      if (!match) throw Error('missing debug iframe: ' + debug.status + ' ' + debug.text);
+      return {
+        debug,
+        owner: await call(match[1], admin),
+        other: await call(match[1], restricted),
+        invalid: await call(match[1], 'invalid-token'),
+        unknown: await call('/SASJobExecution?_fileid=missing', admin),
+        denied: await call('/SASJobExecution?_job=' + uri, restricted, { method: 'POST' }),
+        unknownJob: await call('/SASJobExecution?_job=/jobDefinitions/definitions/' + encodeURIComponent('/Public/app/corpus/services/missing'), admin, {method:'POST'}),
+        duplicate: await call('/SASJobExecution?_job=' + uri + '&_JOB=' + uri, admin, {method:'POST'}),
+        spoof: await call('/SASJobExecution?_job=' + uri, admin, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({_program:'/Public/app/corpus/services/inputs'})}),
+        malformed: await call('/SASJobExecution?_job=' + uri, admin, { method:'POST', headers:{'content-type':'multipart/form-data; boundary=bad'}, body:'not multipart' })
+      };
+    })()`)
+    assert.equal(security.debug.status, 200)
+    assert.equal(security.owner.text, '{"answer":42}')
+    assert.notEqual(security.other.status, 200)
+    assert.equal(security.invalid.status, 401)
+    assert.equal(security.unknown.status, 404)
+    assert.equal(security.denied.status, 401)
+    assert.equal(security.unknownJob.status, 404)
+    assert.equal(security.duplicate.status, 400)
+    assert.equal(security.spoof.status, 400)
+    assert.equal(security.malformed.status, 400)
+    for (const key of [
+      'other',
+      'invalid',
+      'unknown',
+      'denied',
+      'unknownJob',
+      'duplicate',
+      'spoof',
+      'malformed'
+    ])
+      assert.doesNotMatch(security[key].text, /"answer":42/)
+    console.log(
+      'PASS controlled browser: debug ownership, invalid bearer, denied definition grant and malformed multipart'
+    )
     const parent = await fetchInPage('GET', '/folders/folders/@item?path=%2F')
     assert.equal(parent.status, 200)
     assert.ok(parent.body.id)

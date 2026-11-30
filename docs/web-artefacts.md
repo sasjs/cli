@@ -130,8 +130,29 @@ results and raw uploads each expire ten minutes after creation, and each store i
 limited to 100 entries and 20 MiB. At capacity new requests receive 429 rather
 than evicting an unexpired result or upload that a concurrent request may need.
 An oversized result can be refused after the service has run; its drive writes
-may already have occurred. Worker termination clears both stores. These limits
+may already have occurred. Web-tier debug output uses a separate store with the
+same limits: entry slots are reserved before execution, including concurrent runs,
+but the byte limit can only be checked after execution and may reject a result
+whose writes already occurred. Worker termination clears these stores. These limits
 are for the intended single-user mock, not a production job service.
+
+Adapter 6.2.1 does not forward its bearer token when fetching the Viya web debug
+iframe. The mock refuses a debug execution with 409 before running the service if
+its owner (including an inherited job caller) differs from the site's implicit
+caller. Sign in as the bearer user, use the implicit caller, or use the adapter's
+JES path instead; debug output remains owner-bound and subject to the same
+authorization checks.
+Persisted definitions that collide with registered twins are refused rather than
+executed or discovered.
+
+Adapter `runAsTask: true` on the web path appends `_executionTasks=true` (and
+`_debug=128` when debugging). A service posted as `_program` still runs as it
+did before job registration, with those controls ignored. A registered `_job`
+selector carrying `_executionTasks`, `_form`, `_prompts`, a `_debug` other than
+`0`/`131` or an `_action` other than `execute` is refused with 400
+`Unsupported Viya web-job request.` before execution, matching sasjs/server's
+local JS jobs; use `runAsTask: false` or the JES path (`useComputeApi: false`)
+for registered jobs.
 The registered JavaScript runs with the existing mock runtime's drive access, so
 only register code the project trusts. Responses identify the emulation with
 `x-sasjs-emulated`.

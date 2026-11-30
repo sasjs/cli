@@ -5784,6 +5784,642 @@ describe('service worker host', () => {
       expect(await post.text()).toBe('ran')
     })
 
+    // Adapter 6.2.1 with `runAsTask: true` on the Viya web path (WebJobExecutor):
+    // an unregistered service is posted as `_program=...&_executionTasks=true`
+    // with a `_sasjs_noop` dummy file, and in debug `_debug=128` and
+    // `_omitSessionResults=false` move to the URL. The pre-registration host
+    // ran that program (200); only the `_job` selector is refused.
+    const runAsTaskForm = (params: Record<string, string> = {}) => {
+      const form = new FormData()
+      form.append(
+        '_sasjs_noop',
+        new Blob([''], { type: 'text/plain' }),
+        '_sasjs_noop.txt'
+      )
+      for (const [name, value] of Object.entries(params))
+        form.append(name, value)
+      return form
+    }
+
+    it.each([
+      ['default', ''],
+      ['debug', '&_debug=128&_omitSessionResults=false']
+    ])(
+      'runs a runAsTask %s _program on SASJobExecution as before',
+      async (_label, extra) => {
+        const worker = seeded()
+        await worker.runtime.load({
+          [drivePath('services/public/tasked.js')]:
+            "fs.writeFileSync('/sasjs/drive/files/tasked.txt', 'ran'); _webout = JSON.stringify({answer: 42})"
+        })
+        const response = await worker.dispatch(
+          `/SASJobExecution/?_program=${appLoc}/services/public/tasked&_contextname=${encodeURIComponent('SAS Job Execution compute context')}&_executionTasks=true${extra}`,
+          { method: 'POST', body: runAsTaskForm() }
+        )
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ answer: 42 })
+        expect(await worker.runtime.driveStore.exists('/tasked.txt')).toBe(true)
+      }
+    )
+
+    it('keeps other _program web controls running as before', async () => {
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/controls.js')]: "_webout = 'ran'"
+      })
+      const path = `/SASJobExecution/?_program=${appLoc}/services/public/controls`
+      for (const [query, body] of [
+        ['&_executionTasks=true', runAsTaskForm()],
+        ['', runAsTaskForm({ _executionTasks: 'true' })],
+        ['&_form=x', undefined],
+        ['&_debug=128', undefined]
+      ] as const) {
+        const response = await worker.dispatch(path + query, {
+          method: 'POST',
+          ...(body ? { body } : {})
+        })
+        expect(response.status).toBe(200)
+        expect(await response.text()).toBe('ran')
+      }
+    })
+
+    it.each([
+      ['default', '&_executionTasks=true'],
+      ['debug', '&_executionTasks=true&_debug=128&_omitSessionResults=false']
+    ])(
+      'refuses a runAsTask %s _job selector before execution, like the server',
+      async (_label, extra) => {
+        const program = `${appLoc}/services/public/taskjob`
+        ;(global as any).__viyaMockJobs = [program]
+        const worker = seeded()
+        await worker.runtime.load({
+          [drivePath('services/public/taskjob.js')]:
+            "fs.writeFileSync('/sasjs/drive/files/taskjob.txt', 'ran')"
+        })
+        const uri = `/jobDefinitions/definitions/${encodeURIComponent(program)}`
+        const response = await worker.dispatch(
+          `/SASJobExecution/?__program=${program}&_job=${uri}${extra}`,
+          { method: 'POST', body: runAsTaskForm() }
+        )
+        expect(response.status).toBe(400)
+        expect(await response.text()).toBe('Unsupported Viya web-job request.')
+        expect(await worker.runtime.driveStore.exists('/taskjob.txt')).toBe(
+          false
+        )
+      }
+    )
+
+    it('resolves only a registered SASJobExecution job selector, not its __program hint', async () => {
+      const worker = seeded()
+      const program = `${appLoc}/services/public/nowrun`
+      ;(global as any).__viyaMockJobs = [program]
+      await worker.runtime.load({
+        [drivePath('services/public/nowrun.js')]:
+          '_webout = JSON.stringify({program: _program})',
+        [drivePath('services/public/notrun.js')]: "_webout = 'wrong'"
+      })
+      const uri = `/jobDefinitions/definitions/${encodeURIComponent(program)}`
+      const result = await worker.dispatch(
+        `/SASJobExecution?__program=${appLoc}/services/public/notrun&_job=${uri}`,
+        { method: 'POST' }
+      )
+      expect(result.status).toBe(200)
+      expect(await result.json()).toEqual({ program })
+      const missing = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(`${appLoc}/services/public/notrun`)}`,
+        { method: 'POST' }
+      )
+      expect(missing.status).toBe(404)
+    })
+
+    it('executes the registered JS twin rather than an extensionless shadow', async () => {
+      const program = `${appLoc}/services/public/shadow`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/shadow.js')]:
+          '_webout = JSON.stringify({program: _program})',
+        [drivePath('services/public/shadow')]: "_webout = 'unregistered shadow'"
+      })
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`,
+        { method: 'POST' }
+      )
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ program })
+    })
+
+    it('executes the registered JS twin even when SAS has priority', async () => {
+      const program = `${appLoc}/services/public/sasfirst`
+      ;(global as any).__viyaMockJobs = [program]
+      ;(global as any).__sasTranscript = { '*': { webout: 'SAS recording' } }
+      try {
+        const worker = seeded()
+        await worker.runtime.load({
+          [drivePath('services/public/sasfirst.js')]: "_webout='JS twin'",
+          [drivePath('services/public/sasfirst.sas')]: 'SAS source'
+        })
+        worker.runtime.setRunTimes(['sas', 'js'])
+        const response = await worker.dispatch(
+          `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`,
+          { method: 'POST' }
+        )
+        expect(response.status).toBe(200)
+        expect(await response.text()).toBe('JS twin')
+      } finally {
+        delete (global as any).__sasTranscript
+      }
+    })
+
+    it('checks definition grants before resolving registered web jobs', async () => {
+      const program = `${appLoc}/services/public/privatejob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/privatejob.js')]: "_webout = 'secret'"
+      })
+      const identity = {
+        ...DEFAULT_IDENTITY,
+        permissions: [
+          ...DEFAULT_IDENTITY.permissions,
+          {
+            uid: 'deny-definition-read',
+            path: '/SASjsApi/drive/file',
+            type: 'Route',
+            setting: 'Deny',
+            user: 'user-restricted'
+          }
+        ],
+        tokens: [
+          {
+            username: 'sasjsuser',
+            accessToken: 'restricted-token',
+            refreshToken: 'restricted-refresh'
+          }
+        ]
+      }
+      const boot = worker.message({
+        type: 'sasjs-seed',
+        identity,
+        subject: 'sasjsadmin'
+      })
+      await boot.pending
+      for (const selector of [program, `${appLoc}/not-registered`]) {
+        const response = await worker.dispatch(
+          `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(selector)}`,
+          {
+            method: 'POST',
+            headers: { authorization: 'Bearer restricted-token' }
+          }
+        )
+        expect(response.status).toBe(401)
+      }
+    })
+
+    it('checks all definition grants for definition reads', async () => {
+      const program = `${appLoc}/services/public/privatejob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      const identity = {
+        ...DEFAULT_IDENTITY,
+        permissions: [
+          ...DEFAULT_IDENTITY.permissions,
+          {
+            uid: 'deny-definition-read',
+            path: '/SASjsApi/drive/file',
+            type: 'Route',
+            setting: 'Deny',
+            user: 'user-restricted'
+          }
+        ],
+        tokens: [
+          {
+            username: 'sasjsuser',
+            accessToken: 'restricted-token',
+            refreshToken: 'restricted-refresh'
+          }
+        ]
+      }
+      const boot = worker.message({
+        type: 'sasjs-seed',
+        identity,
+        subject: 'sasjsadmin'
+      })
+      await boot.pending
+      const result = await worker.dispatch(
+        `/jobDefinitions/definitions/${encodeURIComponent(program)}`,
+        {
+          headers: { authorization: 'Bearer restricted-token' }
+        }
+      )
+      expect(result.status).toBe(401)
+    })
+
+    it('rejects duplicate job selectors', async () => {
+      const program = `${appLoc}/services/public/dupjob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/dupjob.js')]: "_webout='ran'"
+      })
+      const uri = `/jobDefinitions/definitions/${encodeURIComponent(program)}`
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=${uri}&_JOB=${uri}`,
+        { method: 'POST' }
+      )
+      expect(response.status).toBe(400)
+    })
+
+    it('rejects case-colliding debug controls before execution', async () => {
+      const program = `${appLoc}/services/public/dupcase`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/dupcase.js')]:
+          "fs.writeFileSync('/sasjs/drive/files/dup-case-marker','ran')"
+      })
+      const uri = `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`
+      const form = new FormData()
+      form.append('_debug', '0')
+      form.append('_DEBUG', '131')
+      for (const init of [
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ _debug: '0', _DEBUG: '131' })
+        },
+        { method: 'POST', body: form },
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ _DEBUG: '131' })
+        }
+      ]) {
+        const url =
+          init.body === form ||
+          (typeof init.body === 'string' && init.body.includes('"_debug"'))
+            ? uri
+            : uri + '&_debug=0'
+        expect((await worker.dispatch(url, init)).status).toBe(400)
+      }
+      expect(await worker.runtime.driveStore.exists('/dup-case-marker')).toBe(
+        false
+      )
+    })
+
+    it('rejects unsupported web-job controls before execution', async () => {
+      const program = `${appLoc}/services/public/controljob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/controljob.js')]:
+          "fs.writeFileSync('/sasjs/drive/files/control-marker', 'ran')"
+      })
+      const uri = `/jobDefinitions/definitions/${encodeURIComponent(program)}`
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=${uri}&_executionTasks=true`,
+        { method: 'POST' }
+      )
+      expect(response.status).toBe(400)
+      expect(await worker.runtime.driveStore.exists('/control-marker')).toBe(
+        false
+      )
+    })
+
+    it('does not execute a job on GET', async () => {
+      const program = `${appLoc}/services/public/getjob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/getjob.js')]:
+          "fs.writeFileSync('/sasjs/drive/files/get-marker', 'ran')"
+      })
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`
+      )
+      expect(response.status).not.toBe(200)
+      expect(await worker.runtime.driveStore.exists('/get-marker')).toBe(false)
+    })
+
+    it('rejects body selector spoofing on a registered job', async () => {
+      const program = `${appLoc}/services/public/bodyjob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/bodyjob.js')]:
+          "fs.writeFileSync('/sasjs/drive/files/body-marker', 'ran')"
+      })
+      const form = new FormData()
+      form.append('_program', 'spoof')
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`,
+        { method: 'POST', body: form }
+      )
+      expect(response.status).toBe(400)
+      expect(await worker.runtime.driveStore.exists('/body-marker')).toBe(false)
+    })
+
+    it('keeps debug webout private to its authorized owner', async () => {
+      const program = `${appLoc}/services/public/secretjob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      const identity = {
+        ...DEFAULT_IDENTITY,
+        tokens: [
+          {
+            username: 'sasjsadmin',
+            accessToken: 'admin-token',
+            refreshToken: 'admin-refresh'
+          },
+          {
+            username: 'sasjsuser',
+            accessToken: 'restricted-token',
+            refreshToken: 'restricted-refresh'
+          }
+        ]
+      }
+      await worker.message({
+        type: 'sasjs-seed',
+        identity,
+        subject: 'sasjsadmin'
+      }).pending
+      await worker.runtime.load({
+        [drivePath('services/public/secretjob.js')]:
+          "_webout = 'private-marker'"
+      })
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}&_debug=131`,
+        { method: 'POST', headers: { authorization: 'Bearer admin-token' } }
+      )
+      expect(response.status).toBe(200)
+      const page = await response.text()
+      const uri = /src=(\/SASJobExecution\/\?_fileid=[^>]+)><\/iframe>/.exec(
+        page
+      )![1]
+      const owner = await worker.dispatch(uri, {
+        headers: { authorization: 'Bearer admin-token' }
+      })
+      expect(await owner.text()).toBe('private-marker')
+      for (const token of ['restricted-token', 'bad-token']) {
+        const denied = await worker.dispatch(uri, {
+          headers: { authorization: `Bearer ${token}` }
+        })
+        expect(denied.status).not.toBe(200)
+        expect(await denied.text()).not.toContain('private-marker')
+      }
+      const unknown = await worker.dispatch(
+        '/SASJobExecution?_fileid=unknown',
+        { headers: { authorization: 'Bearer admin-token' } }
+      )
+      expect(unknown.status).toBe(404)
+      expect(await unknown.text()).not.toContain('private-marker')
+    })
+
+    it('refuses bearer debug for a different implicit caller before execution', async () => {
+      const program = `${appLoc}/services/public/bearerdebug`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.message({
+        type: 'sasjs-seed',
+        identity: {
+          ...DEFAULT_IDENTITY,
+          tokens: [
+            {
+              username: 'sasjsadmin',
+              accessToken: 'admin-token',
+              refreshToken: 'refresh'
+            }
+          ]
+        },
+        subject: 'sasjsuser'
+      }).pending
+      await worker.runtime.load({
+        [drivePath('services/public/bearerdebug.js')]:
+          "fs.writeFileSync('/sasjs/drive/files/bearer-debug-marker','ran'); _webout='secret'"
+      })
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}&_debug=131`,
+        { method: 'POST', headers: { authorization: 'Bearer admin-token' } }
+      )
+      expect(response.status).toBe(409)
+      expect(await response.text()).toContain('implicit caller')
+      expect(
+        await worker.runtime.driveStore.exists('/bearer-debug-marker')
+      ).toBe(false)
+    })
+
+    it('refuses inherited debug when its owner differs from the implicit caller', async () => {
+      const program = `${appLoc}/services/public/nesteddebug`
+      const child = `${appLoc}/services/public/nestedchild`
+      ;(global as any).__viyaMockJobs = [program, child]
+      const worker = seeded()
+      await worker.message({
+        type: 'sasjs-seed',
+        identity: {
+          ...DEFAULT_IDENTITY,
+          tokens: [
+            {
+              username: 'sasjsadmin',
+              accessToken: 'admin-token',
+              refreshToken: 'refresh'
+            }
+          ]
+        },
+        subject: 'sasjsuser'
+      }).pending
+      await worker.runtime.load({
+        [drivePath('services/public/nesteddebug.js')]: `
+          const r = await fetch('/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(child)}&_debug=131', {method:'POST'});
+          _webout=String(r.status);`,
+        [drivePath('services/public/nestedchild.js')]:
+          "fs.writeFileSync('/sasjs/drive/files/nested-debug-marker','ran'); _webout='secret'"
+      })
+      const response = await worker.dispatch('/jobExecution/jobs', {
+        ...runRequest({
+          jobDefinition: { program },
+          arguments: { _program: program }
+        }),
+        headers: {
+          'content-type': 'application/json',
+          authorization: 'Bearer admin-token'
+        }
+      })
+      expect(response.status).toBe(201)
+      const job = (await response.json()) as any
+      const output = await worker.dispatch(
+        `${job.results['_webout.json']}/content`,
+        { headers: { authorization: 'Bearer admin-token' } }
+      )
+      expect(await output.text()).toBe('409')
+      expect(
+        await worker.runtime.driveStore.exists('/nested-debug-marker')
+      ).toBe(false)
+    })
+
+    it('rejects malformed multipart before executing a registered job', async () => {
+      const program = `${appLoc}/services/public/malformed`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/malformed.js')]:
+          "fs.writeFileSync('/sasjs/drive/files/malformed-marker', 'ran')"
+      })
+      const result = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'multipart/form-data; boundary=bad' },
+          body: 'not multipart'
+        }
+      )
+      expect(result.status).toBe(400)
+      expect(await worker.runtime.driveStore.exists('/malformed-marker')).toBe(
+        false
+      )
+    })
+
+    it('rejects a full debug store before running the next job', async () => {
+      const program = `${appLoc}/services/public/capacity`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/capacity.js')]:
+          "if (typeof overflow !== 'undefined') fs.writeFileSync('/sasjs/drive/files/capacity-marker', 'ran'); _webout='ok'"
+      })
+      const uri = `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}&_debug=131`
+      for (let i = 0; i < 100; i++) {
+        expect((await worker.dispatch(uri, { method: 'POST' })).status).toBe(
+          200
+        )
+      }
+      const result = await worker.dispatch(`${uri}&overflow=1`, {
+        method: 'POST'
+      })
+      expect(result.status).toBe(429)
+      expect(await worker.runtime.driveStore.exists('/capacity-marker')).toBe(
+        false
+      )
+    })
+
+    it('reserves a debug slot while a job is running', async () => {
+      const program = `${appLoc}/services/public/concurrentcapacity`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/concurrentcapacity.js')]: `
+          if (typeof hold !== 'undefined') await fetch('https://outside.example/hold-capacity');
+          if (typeof overflow !== 'undefined') fs.writeFileSync('/sasjs/drive/files/concurrent-capacity-marker', 'ran');
+          _webout='ok';`
+      })
+      const uri = `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}&_debug=131`
+      for (let i = 0; i < 99; i++)
+        expect((await worker.dispatch(uri, { method: 'POST' })).status).toBe(
+          200
+        )
+      let resume!: () => void
+      let started!: () => void
+      const ready = new Promise<void>((resolve) => (started = resolve))
+      const gate = new Promise<void>((resolve) => (resume = resolve))
+      const originalFetch = global.fetch
+      ;(global as any).fetch = async (url: any, ...args: any[]) => {
+        if (String(url) === 'https://outside.example/hold-capacity') {
+          started()
+          await gate
+          return new Response('ok')
+        }
+        return (originalFetch as any)(url, ...args)
+      }
+      try {
+        const pending = worker.dispatch(`${uri}&hold=1`, { method: 'POST' })
+        await ready
+        const overflow = await worker.dispatch(`${uri}&overflow=1`, {
+          method: 'POST'
+        })
+        expect(overflow.status).toBe(429)
+        expect(
+          await worker.runtime.driveStore.exists('/concurrent-capacity-marker')
+        ).toBe(false)
+        resume()
+        expect((await pending).status).toBe(200)
+      } finally {
+        resume()
+        global.fetch = originalFetch
+      }
+    })
+
+    it('preserves debug webout binary bytes and response headers', async () => {
+      const program = `${appLoc}/services/public/debugbinary`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/debugbinary.js')]:
+          "fs.writeFileSync(weboutPath, Buffer.from([0, 255, 128, 42])); fs.writeFileSync(_SASJS_WEBOUT_HEADERS, 'Content-Type: image/png\\nContent-Disposition: attachment; filename=out.png')"
+      })
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}&_debug=131`,
+        { method: 'POST' }
+      )
+      expect(response.status).toBe(200)
+      const uri = /src=(\/SASJobExecution\/\?_fileid=[^>]+)><\/iframe>/.exec(
+        await response.text()
+      )![1]
+      const output = await worker.dispatch(uri)
+      expect(output.headers.get('content-type')).toBe('image/png')
+      expect(output.headers.get('content-disposition')).toBe(
+        'attachment; filename=out.png'
+      )
+      expect(Array.from(new Uint8Array(await output.arrayBuffer()))).toEqual([
+        0, 255, 128, 42
+      ])
+    })
+
+    it('returns Viya debug iframe and separate webout', async () => {
+      const program = `${appLoc}/services/public/debugjob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/debugjob.js')]:
+          "console.log('debug job'); _webout = JSON.stringify({answer:42})"
+      })
+      const form = new FormData()
+      form.append('_debug', '131')
+      const response = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`,
+        { method: 'POST', body: form }
+      )
+      expect(response.status).toBe(200)
+      const page = await response.text()
+      expect(page).toContain('JS mock (not SAS)')
+      const match = /src=(\/SASJobExecution\/\?_fileid=[^>]+)><\/iframe>/.exec(
+        page
+      )
+      expect(match).not.toBeNull()
+      const output = await worker.dispatch(match![1])
+      expect(output.status).toBe(200)
+      expect(await output.json()).toEqual({ answer: 42 })
+    })
+
+    it('rejects body-only job selectors instead of stubbing them', async () => {
+      const worker = seeded()
+      const form = new FormData()
+      form.append('_job', '/jobDefinitions/definitions/arbitrary')
+      const post = await worker.dispatch('/SASJobExecution', {
+        method: 'POST',
+        body: form
+      })
+      expect(post.status).toBe(400)
+    })
+
+    it('returns 400 for malformed multipart on the no-selector stub', async () => {
+      const worker = seeded()
+      const response = await worker.dispatch('/SASJobExecution', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=bad' },
+        body: 'not multipart'
+      })
+      expect(response.status).toBe(400)
+    })
+
     it('still stubs a SASJobExecution POST that names no program', async () => {
       const worker = seeded()
       await worker.runtime.load({
@@ -6869,6 +7505,55 @@ describe('registered Viya browser jobs', () => {
       ).text()
     ).toBe('new')
   })
+  it('refuses a persisted definition collision without executing either selector', async () => {
+    const program = `${appLoc}/services/public/getdata`
+    const id = '12345678-1234-4234-8234-123456789abc'
+    ;(global as any).__viyaMockJobs = [program]
+    const worker = loadWorker()
+    await worker.runtime.load({
+      [drivePath('services/public/getdata.js')]:
+        "fs.writeFileSync('/sasjs/drive/files/collision-marker','ran')",
+      [drivePath(`services/public/.sasjs-viya-job-${id}.json`)]: JSON.stringify(
+        {
+          id,
+          name: 'getdata',
+          code: 'persisted SAS, not executed',
+          type: 'Compute',
+          parameters: [],
+          links: []
+        }
+      )
+    })
+    const folder = (await (
+      await worker.dispatch(
+        `/folders/folders/@item?path=${appLoc}/services/public`
+      )
+    ).json()) as any
+    const members = await worker.dispatch(
+      `/folders/folders/${folder.id}/members`
+    )
+    expect(members.status).toBe(409)
+    expect(await members.text()).toContain('Persisted job definition conflicts')
+    for (const selector of [id, encodeURIComponent(program)]) {
+      const result = await worker.dispatch(
+        `/SASJobExecution?_job=/jobDefinitions/definitions/${selector}`,
+        { method: 'POST' }
+      )
+      expect(result.status).not.toBe(200)
+    }
+    const jes = await worker.dispatch(
+      '/jobExecution/jobs',
+      runRequest({
+        jobDefinition: { program },
+        arguments: { _program: program }
+      })
+    )
+    expect(jes.status).toBe(409)
+    expect(await worker.runtime.driveStore.exists('/collision-marker')).toBe(
+      false
+    )
+  })
+
   it('lets the real adapter resolve both a physical file and a same-named registered job', async () => {
     const program = `${appLoc}/services/public/getdata`
     ;(global as any).__viyaMockJobs = [program]
@@ -7405,6 +8090,55 @@ describe('registered Viya browser jobs', () => {
     expect(await worker.runtime.driveStore.exists('/ran.txt')).toBe(false)
   })
 
+  it('denies forged job definitions when the caller lacks definition read grants', async () => {
+    const program = `${appLoc}/services/public/getdata`
+    ;(global as any).__viyaMockJobs = [program]
+    const worker = loadWorker()
+    const identity = {
+      ...DEFAULT_IDENTITY,
+      permissions: [
+        ...DEFAULT_IDENTITY.permissions,
+        {
+          uid: 'deny-definition-file',
+          path: '/SASjsApi/drive/file',
+          type: 'Route',
+          setting: 'Deny',
+          user: 'user-restricted'
+        },
+        {
+          uid: 'grant-job-execution',
+          path: '/SASjsApi/stp/execute',
+          type: 'Route',
+          setting: 'Grant',
+          user: 'user-restricted'
+        }
+      ]
+    }
+    await worker.message({ type: 'sasjs-seed', identity, subject: 'sasjsuser' })
+      .pending
+    await worker.runtime.load({
+      [drivePath('services/public/getdata.js')]:
+        "fs.writeFileSync('/sasjs/drive/files/forged-marker','yes')"
+    })
+    const routes = await worker.dispatch('/SASjsApi/info/myAuthorizedRoutes')
+    expect(((await routes.json()) as any).paths).toContain(
+      '/SASjsApi/stp/execute'
+    )
+    const response = await worker.dispatch(
+      '/jobExecution/jobs',
+      runRequest({
+        jobDefinition: { program },
+        arguments: { _program: program }
+      })
+    )
+    const responseBody = await response.text()
+    expect({ status: response.status, body: responseBody }).toEqual({
+      status: 401,
+      body: expect.any(String)
+    })
+    expect(await worker.runtime.driveStore.exists('/forged-marker')).toBe(false)
+  })
+
   it('never runs an unregistered program or a SAS-only twin', async () => {
     const program = `${appLoc}/services/public/getdata`
     ;(global as any).__viyaMockJobs = [program]
@@ -7651,6 +8385,28 @@ describe('registered Viya browser jobs', () => {
     const program = `${appLoc}/services/public/getdata`
     ;(global as any).__viyaMockJobs = [program]
     const worker = loadWorker('/demo')
+    const identity = {
+      ...DEFAULT_IDENTITY,
+      permissions: [
+        ...DEFAULT_IDENTITY.permissions,
+        ...[
+          '/SASjsApi/drive/file',
+          '/SASjsApi/drive/fileTree',
+          '/SASjsApi/drive/folder'
+        ].map((path, i) => ({
+          uid: `grant-concurrent-definition-${i}`,
+          path,
+          type: 'Route',
+          setting: 'Grant',
+          user: 'user-restricted'
+        }))
+      ]
+    }
+    await worker.message({
+      type: 'sasjs-seed',
+      identity,
+      subject: 'sasjsadmin'
+    }).pending
     await worker.runtime.load({
       [drivePath('services/public/getdata.js')]: `
       await Promise.resolve();
