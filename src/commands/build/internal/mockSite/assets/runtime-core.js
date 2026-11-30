@@ -1525,7 +1525,8 @@ const runProgram = ({
     if (callback) return callback(error)
     throw error
   }
-  const runRequire = (name) => (name === 'fs' ? runFS : requireShim(name))
+  const runRequire = (name) =>
+    name === 'fs' || name === 'node:fs' ? runFS : requireShim(name)
   FILES.set(weboutPath, '')
   FILES.set(headersPath, SEEDED_HEADERS)
   FILES.set(tokenFile, (execution && execution.headers) || '')

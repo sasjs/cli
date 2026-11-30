@@ -3658,6 +3658,74 @@ describe('service worker host', () => {
     await held
   })
 
+  it('isolates overlapping token files through node:fs just like fs', async () => {
+    const worker = seeded()
+    worker.runtime.load({
+      [drivePath('services/public/hold-node-fs.js')]: `
+        globalThis.__heldTokenPath = _SASJS_TOKENFILE;
+        globalThis.__heldReady();
+        await globalThis.__heldRelease;
+        _webout = 'done';`,
+      [drivePath('services/public/inspect-node-fs.js')]: `
+        const nodeFs = require('node:fs');
+        const plainFs = require('fs');
+        const other = globalThis.__heldTokenPath;
+        const inspect = f => {
+          let read;
+          try { read = f.readFileSync(other, 'utf8'); } catch (e) { read = e.code; }
+          return { read, exists: f.existsSync(other), listed: f.readdirSync(require('path').dirname(other)).includes('reqHeaders.txt') };
+        };
+        nodeFs.writeFileSync('/sasjs/drive/node-fs-test.txt', 'ordinary');
+        _webout = JSON.stringify({
+          same: nodeFs === plainFs,
+          own: nodeFs.readFileSync(_SASJS_TOKENFILE, 'utf8'),
+          shared: plainFs.readFileSync('/sasjs/drive/node-fs-test.txt', 'utf8'),
+          node: inspect(nodeFs), plain: inspect(plainFs)
+        });`
+    })
+    let ready!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    ;(global as any).__heldReady = ready
+    ;(global as any).__heldRelease = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const who = worker.message({ type: 'sasjs-as', username: 'sasjsadmin' })
+    await who.pending
+    const path = (name: string) =>
+      '/SASjsApi/stp/execute?_program=' +
+      encodeURIComponent(`${appLoc}/services/public/${name}`)
+    const held = worker.dispatch(path('hold-node-fs'), {
+      headers: { authorization: 'Bearer ' + who.replies[0].accessToken }
+    })
+    try {
+      await started
+      const response = await worker.dispatch(path('inspect-node-fs'))
+      const result = await response.json()
+      expect({ status: response.status, error: result.error }).toEqual({
+        status: 200,
+        error: undefined
+      })
+      expect(result.plain).toEqual({
+        read: 'ENOENT',
+        exists: false,
+        listed: false
+      })
+      expect(result.node).toEqual(result.plain)
+      expect(result.same).toBe(true)
+      expect(result.own).toBe('')
+      expect(result.shared).toBe('ordinary')
+    } finally {
+      release()
+      await held
+      delete (global as any).__heldTokenPath
+      delete (global as any).__heldReady
+      delete (global as any).__heldRelease
+    }
+  })
+
   it('runs code carried by a code/execute request', async () => {
     const { dispatch } = seeded()
 
