@@ -142,6 +142,7 @@ its owner (including an inherited job caller) differs from the site's implicit
 caller. Sign in as the bearer user, use the implicit caller, or use the adapter's
 JES path instead; debug output remains owner-bound and subject to the same
 authorization checks.
+
 Persisted definitions that collide with registered twins are refused rather than
 executed or discovered.
 
@@ -153,6 +154,7 @@ selector carrying `_executionTasks`, `_form`, `_prompts`, a `_debug` other than
 `Unsupported Viya web-job request.` before execution, matching sasjs/server's
 local JS jobs; use `runAsTask: false` or the JES path (`useComputeApi: false`)
 for registered jobs.
+
 The registered JavaScript runs with the existing mock runtime's drive access, so
 only register code the project trusts. Responses identify the emulation with
 `x-sasjs-emulated`.
