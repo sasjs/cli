@@ -1760,6 +1760,120 @@ const VIYA_SERVICES = {
   viya: { serverUrl: self.location.origin }
 }
 
+// ---- PROTOTYPE (api#125 seam probe; not production) ------------------------
+// One host-owned Compute estate for this worker; `sasjs-reset` resets it.
+const VIYA_COMPUTE_SCOPE = API.createViyaComputeScope()
+VIYA_SERVICES.viya.computeScope = VIYA_COMPUTE_SCOPE
+// Probe counters, read back over postMessage by the scratch harness.
+const PROBE = { executed: [], refused: [], onJob: 0, waitUntilErrors: [] }
+// The exact definition code a registered twin advertises; the executor runs a
+// twin only when the submitted code is exactly this string for `_program`.
+const viyaComputeCode = (program) => `/* SASjs browser mock JS twin: ${program} */`
+// fetch event -> keepAlive, so onJob can extend that event's lifetime
+const JOB_LIFETIMES = new WeakMap()
+
+const computeExecutor =
+  ({ inherited, generation }) =>
+  async ({ program: code, variables, subject, token, sessionId }) => {
+    const fail = (message) => {
+      PROBE.refused.push({ sessionId, message })
+      return { state: 'failed', log: `Mock Compute (not SAS)\n${message}` }
+    }
+    try {
+      const vars = variables || {}
+      const selector = vars._program
+      const text = Array.isArray(code) ? code.join('\n') : code
+      if (
+        typeof selector !== 'string' ||
+        !(await viyaMockJobs()).includes(selector) ||
+        text !== viyaComputeCode(selector)
+      )
+        return fail('Unregistered Compute job.')
+      const grants = await RECORDS.myAuthorizedRoutes(subject)
+      if (
+        ![
+          '/SASjsApi/stp/execute',
+          '/SASjsApi/drive/file',
+          '/SASjsApi/drive/fileTree',
+          '/SASjsApi/drive/folder'
+        ].every((rule) => grants.paths.includes(rule))
+      )
+        return fail('Unauthorized.')
+      const files = []
+      const count = Number(vars._webin_file_count || 0)
+      if (!Number.isInteger(count) || count < 0 || count > 100)
+        return fail('Invalid file count.')
+      const uploads = new Map(VIYA_MOCK_UPLOADS)
+      for (let i = 1; i <= count; i++) {
+        const uri = String(vars[`_webin_fileuri${i}`] || '')
+        const upload = /^\/files\/files\/[^/]+$/.test(uri)
+          ? uploads.get(uri.split('/').pop())
+          : undefined
+        if (!upload || upload.owner !== (subject && subject.userId))
+          return fail('Uploaded file not found.')
+        files.push({ name: vars[`_webin_name${i}`], contents: upload.contents })
+      }
+      await R.ensureAll()
+      if (!(await registeredJs(selector)))
+        return fail('Registered JavaScript mock not found.')
+      await checkRegisteredCollision(selector, subject)
+      // #1675 WOULD BITE HERE: this generation check is not a fence; a reset
+      // after it lets R.run + persistChanges below write the drive post-reset.
+      if (generation !== viyaMockGeneration) return fail('Mock reset during job.')
+      let output
+      try {
+        output = await R.run({
+          program: selector + '.js',
+          params: vars,
+          tables: tablesOf(files),
+          transientSession: true,
+          execution: executionFrame(subject, token, inherited, generation)
+        })
+      } finally {
+        // #1675 WOULD BITE HERE too: failed or post-reset runs still persist.
+        try {
+          await persistChanges()
+        } catch (_) {}
+      }
+      if (output.error) return fail('JavaScript twin failed.')
+      if (output.binary) return fail('Binary webout is not supported.')
+      PROBE.executed.push({ selector, sessionId, user: subject && subject.userId, hadToken: !!token })
+      const log = output.log
+        ? `[sasjs mock: JavaScript console output, not a SAS log]\n${output.log}`
+        : '[sasjs mock: JavaScript twin, not SAS]'
+      return { webout: output.webout || '', log }
+    } catch (error) {
+      return fail(error instanceof API.ApiError ? error.message : 'Compute execution failed.')
+    }
+  }
+
+/** Per-request services: executor closure + onJob tied to the fetch event. */
+const viyaServicesFor = (request, inherited, generation) => {
+  const keepAlive =
+    JOB_LIFETIMES.get(request) || (inherited && inherited.keepAlive)
+  return {
+    ...VIYA_SERVICES,
+    viya: {
+      ...VIYA_SERVICES.viya,
+      computeScope: VIYA_COMPUTE_SCOPE,
+      execute: computeExecutor({
+        inherited: inherited
+          ? inherited
+          : keepAlive
+            ? { keepAlive }
+            : inherited,
+        generation
+      }),
+      onJob: (done) => {
+        PROBE.onJob++
+        if (keepAlive) keepAlive(done)
+        else PROBE.waitUntilErrors.push('no lifetime for request')
+      }
+    }
+  }
+}
+// ---- END PROTOTYPE ----------------------------------------------------------
+
 /**
  * A matcher for one of the package's operations, built from the route template the
  * table carries, so a path this host treats specially is the table's own path
@@ -1929,7 +2043,12 @@ const executionFrame = (subject, token, inherited, viyaGeneration) => {
           target,
           0,
           null,
-          { subject, token: runToken, viyaGeneration },
+          {
+            subject,
+            token: runToken,
+            viyaGeneration,
+            keepAlive: inherited && inherited.keepAlive
+          },
           viyaGeneration === undefined ? viyaMockGeneration : viyaGeneration
         )
       }
@@ -1956,7 +2075,9 @@ const viyaMockJobRequest = async (
     return viyaMockResponse({
       id: definition[1],
       name: program.slice(program.lastIndexOf('/') + 1),
-      program
+      program,
+      // PROTOTYPE: the token the Compute executor accepts for this definition
+      code: viyaComputeCode(program)
     })
   }
   if (path === '/jobExecution/jobs' && request.method === 'POST') {
@@ -2213,7 +2334,7 @@ const viyaRequest = async (request, url, path, inherited, generation) => {
 
   assertCurrentViyaJob(inherited)
   const answer = await API.dispatchViya(
-    VIYA_SERVICES,
+    viyaServicesFor(request, inherited, generation),
     request.method,
     path,
     apiRequest
@@ -3952,7 +4073,19 @@ self.addEventListener('fetch', (event) => {
   if (/^\/api\/?$/i.test(path)) return
 
   if (!isAnswered(path)) return
-  event.respondWith(handle(event.request, url))
+  // PROTOTYPE: register lifetime synchronously, before async dispatch; onJob
+  // adds each job's completion promise, drained after the response settles.
+  const pending = []
+  JOB_LIFETIMES.set(event.request, (done) => pending.push(done))
+  const response = handle(event.request, url)
+  event.respondWith(response)
+  event.waitUntil(
+    response
+      .catch(() => {})
+      .then(async () => {
+        while (pending.length) await Promise.allSettled(pending.splice(0))
+      })
+  )
 })
 
 // ------------------------------------------------------------- host messages
@@ -4058,6 +4191,10 @@ self.addEventListener('message', (event) => {
       driveArrived('unavailable')
       break
 
+    case 'probe-state':
+      reply({ type: 'probe-state-ack', probe: JSON.parse(JSON.stringify(PROBE)) })
+      break
+
     case 'sasjs-reset':
       event.waitUntil(
         ensureIdentity()
@@ -4071,6 +4208,9 @@ self.addEventListener('message', (event) => {
           .then(async () => {
             await persistChanges()
             viyaMockGeneration++
+            // PROTOTYPE: hide every pre-reset Compute session/job/webout.
+            // Not a fence: in-flight executors keep running (see #1675).
+            VIYA_COMPUTE_SCOPE.reset()
             VIYA_MOCK_UPLOADS.clear()
             VIYA_MOCK_RESULTS.clear()
             VIYA_WEB_OUTPUTS.clear()
