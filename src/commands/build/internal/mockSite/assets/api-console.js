@@ -61,6 +61,17 @@
   const TOKEN_KEY = 'mock-console-token' + suffix
   const RELOADED_KEY = 'mock-console-reloaded' + suffix
 
+  /** How many times this site has been reset here: see host/persist.js. */
+  const resetCount = () => {
+    try {
+      const stored = localStorage.getItem('sasjs-mock-reset' + suffix)
+      return /^[1-9][0-9]*$/.test(stored || '') ? Number(stored) : 0
+    } catch (e) {
+      // a browser that refuses storage has had no reset to count
+      return 0
+    }
+  }
+
   /** The types the form treats as text rather than as JSON shapes. */
   const SCALAR_TYPES = ['string', 'number', 'integer', 'boolean']
 
@@ -124,8 +135,13 @@
     const version = stamp && stamp.getAttribute('content')
     const cacheVersion =
       version && version !== '__MOCK_VERSION__' ? '?v=' + version : ''
+    // and counted the same way: a reset gives the worker a new address (see
+    // `withResetCount` in host/boot.js)
+    const resets = resetCount()
     const workerUrl =
-      new URL('sw.js', new URL(base, location.origin)).href + cacheVersion
+      new URL('sw.js', new URL(base, location.origin)).href +
+      cacheVersion +
+      (resets ? (cacheVersion ? '&' : '?') + 'reset=' + resets : '')
 
     try {
       await navigator.serviceWorker.register(workerUrl, {
@@ -741,7 +757,12 @@
    */
   const deleteDriveDatabase = () =>
     new Promise((resolve, reject) => {
-      const request = indexedDB.deleteDatabase('sasjs-mock-host' + suffix)
+      // the database the host reads is named for its reset counter (see
+      // `host/persist.js`); with no host on the page, this is the same name
+      const count = resetCount()
+      const request = indexedDB.deleteDatabase(
+        'sasjs-mock-host' + suffix + (count ? '#' + count : '')
+      )
       request.onsuccess = () => resolve()
       request.onerror = () =>
         reject(request.error || new Error('the drive could not be deleted'))
@@ -764,11 +785,11 @@
   /**
    * `?reset=1` starts the demo again from the state the build ships.
    *
-   * The drive lives in IndexedDB, and the worker is what reseeds it, so the
-   * honest reset is the host's own: `SASjsMock.reset()` clears the stored drive
-   * and seeds it from the snapshot, then the page reloads onto a clean console. A
-   * browser's "hard refresh" does NOT do this - it bypasses the HTTP cache only -
-   * which is why there is a link for it.
+   * The honest reset is the host's own: `SASjsMock.reset()` leaves the site as a
+   * fresh browser finds it - a new worker, a new drive, empty local and session
+   * storage - and this page then returns to itself without the flag. A browser's
+   * "hard refresh" does NOT do this - it bypasses the HTTP cache only - which is
+   * why there is a link for it.
    */
   const resetIfAsked = async () => {
     // `=1` exactly: the page tells the visitor `?reset=1`, and `?reset=0` is the
@@ -776,7 +797,9 @@
     if (new URLSearchParams(location.search).get('reset') !== '1') return false
     try {
       if (window.SASjsMock && window.SASjsMock.reset)
-        await window.SASjsMock.reset()
+        // this page navigates itself, below: a reload by the host would load
+        // `?reset=1` again, and reset again
+        await window.SASjsMock.reset({ reload: false })
       else await deleteDriveDatabase()
       sessionStorage.removeItem(TOKEN_KEY)
       sessionStorage.removeItem(RELOADED_KEY)

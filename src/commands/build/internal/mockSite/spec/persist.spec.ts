@@ -111,6 +111,10 @@ const loadPersist = (
     seededIdentity?: { fixture: any; subject?: string | null }
     /** Paths the visitor deleted, as the worker was told at boot. */
     seededDeleted?: string[]
+    /** What localStorage holds before the page loads. */
+    local?: { [key: string]: string }
+    /** The databases the browser reports, for a browser that can list them. */
+    databases?: string[]
   } = {}
 ) => {
   jest.resetModules()
@@ -126,6 +130,8 @@ const loadPersist = (
   if (controller && !controller.scriptURL)
     controller.scriptURL = options.scriptURL || 'https://host.test/sw.js'
 
+  /** What the page did to the browser, in order: the reset's sequence matters. */
+  const actions: string[] = []
   const serviceWorker = {
     controller,
     // Never resolves by default: the boot sequence then stops before it touches
@@ -143,7 +149,15 @@ const loadPersist = (
   }
 
   const window: any = {}
-  window.location = { href: options.pageUrl || 'https://host.test/' }
+  window.location = {
+    href: options.pageUrl || 'https://host.test/',
+    reload: jest.fn(() => actions.push('reload'))
+  }
+  const windowListeners: { [type: string]: ((event: any) => void)[] } = {}
+  window.addEventListener = (type: string, fn: (event: any) => void) => {
+    windowListeners[type] = windowListeners[type] || []
+    windowListeners[type].push(fn)
+  }
   window.history = {
     replaceState: (_state: any, _title: string, url: string) => {
       window.location.href = url
@@ -153,9 +167,27 @@ const loadPersist = (
   ;(global as any).navigator = { serviceWorker }
 
   // the page reads its build stamp and what the stored drive was written by
-  const local = new Map<string, string>()
+  const local = new Map<string, string>(Object.entries(options.local || {}))
   if (options.storedStamp !== undefined)
     local.set('sasjs-mock-build', options.storedStamp)
+  const storageOver = (data: Map<string, string>, name: string) => ({
+    getItem: (key: string) => (data.has(key) ? data.get(key) : null),
+    setItem: (key: string, value: string) => {
+      actions.push(`${name}.set ${key}=${value}`)
+      data.set(key, value)
+    },
+    removeItem: (key: string) => data.delete(key),
+    clear: () => {
+      actions.push(`${name}.clear`)
+      data.clear()
+    },
+    key: (index: number) => [...data.keys()][index] ?? null,
+    get length() {
+      return data.size
+    }
+  })
+  const session = new Map<string, string>([['app-session', 'kept until reset']])
+  ;(global as any).sessionStorage = storageOver(session, 'session')
   ;(global as any).localStorage = options.storageUnavailable
     ? {
         getItem: () => {
@@ -165,10 +197,7 @@ const loadPersist = (
           throw new Error('storage is denied')
         }
       }
-    : {
-        getItem: (key: string) => (local.has(key) ? local.get(key) : null),
-        setItem: (key: string, value: string) => local.set(key, value)
-      }
+    : storageOver(local, 'local')
   // the page URL, which a folder site must NOT be used to resolve the config
   ;(global as any).document = {
     baseURI: options.baseURI || 'https://host.test/'
@@ -205,6 +234,15 @@ const loadPersist = (
     opened.push(name)
     return originalOpen()
   }) as any
+  const deleted: string[] = []
+  ;(idb as any).deleteDatabase = (name: string) => {
+    actions.push('delete ' + name)
+    deleted.push(name)
+    return {}
+  }
+  if (options.databases)
+    (idb as any).databases = async () =>
+      options.databases!.map((name) => ({ name, version: 2 }))
   ;(global as any).indexedDB = options.indexedDBUnavailable
     ? {
         open: () => {
@@ -231,7 +269,14 @@ const loadPersist = (
     rows: idb.files,
     identityRows: idb.identity,
     stored: local,
-    opened
+    session,
+    opened,
+    /** The databases the page asked the browser to delete. */
+    deleted,
+    actions,
+    /** Delivers a window event, as the browser does to another tab. */
+    fire: (type: string, event: any) =>
+      (windowListeners[type] || []).forEach((fn) => fn(event))
   }
 }
 
@@ -354,6 +399,7 @@ describe('the page-side store', () => {
     delete (global as any).indexedDB
     delete (global as any).document
     delete (global as any).localStorage
+    delete (global as any).sessionStorage
     delete (global as any).fetch
   })
 
@@ -796,21 +842,6 @@ describe('the page-side store', () => {
     await expect(pending).rejects.toThrow(/could not be read whole/)
   })
 
-  it('drops the recorded deletions with the rest of the drive', async () => {
-    const { window, listeners, rows, identityRows } = loadPersist({
-      seeded: { '/sasjs/drive/a.txt': 'a' },
-      seededDeleted: ['/sasjs/drive/a.txt']
-    })
-
-    const pending = window.SASjsMock.reset()
-    await Promise.resolve()
-    ;[...listeners].forEach((fn) => fn({ data: { type: 'sasjs-reset-ack' } }))
-    await pending
-    await settleUntil(() => !identityRows.has('deleted'))
-
-    expect(identityRows.has('deleted')).toBe(false)
-  })
-
   it('tells the worker which paths were deleted, so its index cannot restore them', async () => {
     const controller = { postMessage: jest.fn() }
     const { window, listeners } = loadPersist({
@@ -838,20 +869,6 @@ describe('the page-side store', () => {
         deleted: ['/sasjs/drive/a.txt']
       })
     )
-  })
-
-  it('resets the worker and the stored drive together', async () => {
-    const { window, posted, reply, rows, identityRows } = loadPersist({
-      seeded: { '/sasjs/drive/old.txt': 'old' }
-    })
-
-    const pending = window.SASjsMock.reset()
-    await Promise.resolve()
-    expect(posted.some((m) => m.type === 'sasjs-reset')).toBe(true)
-
-    reply({ type: 'sasjs-reset-ack' })
-    await expect(pending).resolves.toBe(true)
-    expect(rows.has('/sasjs/drive/old.txt')).toBe(false)
   })
 
   it('hands a stored drive to the worker at boot', async () => {
@@ -1645,37 +1662,222 @@ describe('the page-side store', () => {
     expect(identityRows.has('current')).toBe(false)
   })
 
-  it('reset reports a refusal from the worker rather than claiming success', async () => {
-    const controller = { postMessage: jest.fn() }
-    const { window, listeners } = loadPersist({ controller })
+  /**
+   * A reset is the site as a fresh browser finds it: no worker, no stored drive,
+   * no accounts, nothing in local or session storage, and the page loaded again.
+   *
+   * Nothing is cleared in place. The reset counter moves, and the site that
+   * loads next is named for it: a worker at a new address, which replaces the old
+   * one in every tab, and a new, empty database. Whatever the old site was still
+   * doing - a job that had not finished, a write a tab had queued - lands in a
+   * worker and a database nothing reads again.
+   */
+  describe('reset', () => {
+    const task = () => new Promise((resolve) => setTimeout(resolve, 5))
+    /**
+     * Resets, and waits for the reload the reset schedules: the store reads the
+     * global `window`, so a reload left pending would land on the next test's.
+     */
+    const reset = async (page: any, options?: { reload: boolean }) => {
+      const pending = page.window.SASjsMock.reset(options)
+      pending.catch(() => {})
+      // the worker is told its site is gone - or, in a browser that keeps no
+      // count, asked to reset where it stands - and answers
+      const asked = () =>
+        page.posted.find((m: any) =>
+          ['sasjs-abandon', 'sasjs-reset'].includes(m.type)
+        )
+      await settleUntil(() => Boolean(asked()), 500)
+      if (asked()) page.reply({ type: asked().type + '-ack' })
+      const answer = await pending
+      await task()
+      return answer
+    }
 
-    const stop = answerAll(controller, listeners, (_index, type) =>
-      type === 'sasjs-reset'
-        ? { error: 'host/identity.json cannot be used: it is not readable' }
-        : {}
-    )
+    it('opens the database the reset counter names', async () => {
+      const first = loadPersist()
+      await first.window.SASjsMock.readAll()
+      // a browser that has never reset keeps the name it always had
+      expect(first.opened).toEqual(['sasjs-mock-host'])
 
-    await expect(window.SASjsMock.reset()).rejects.toThrow(
-      'host/identity.json cannot be used'
-    )
-    stop()
-  })
+      const later = loadPersist({ local: { 'sasjs-mock-reset': '3' } })
+      await later.window.SASjsMock.readAll()
+      expect(later.opened).toEqual(['sasjs-mock-host#3'])
 
-  it('reset clears the identity beside the drive', async () => {
-    const controller = { postMessage: jest.fn() }
-    // no boot: the stored rows are what reset has to clear
-    const { window, listeners, rows, identityRows } = loadPersist({
-      controller,
-      seeded: { '/sasjs/drive/stored.txt': 'stored' },
-      seededIdentity: { fixture: FIXTURE, subject: 'sasjsuser' }
+      const nested = loadPersist({
+        scriptURL: 'https://host.test/demo/sw.js',
+        local: { 'sasjs-mock-reset': '3', 'sasjs-mock-reset:/demo/': '5' }
+      })
+      await nested.window.SASjsMock.readAll()
+      expect(nested.opened).toEqual(['sasjs-mock-host:/demo/#5'])
     })
 
-    const stop = answerAll(controller, listeners, () => ({}))
+    it('leaves the site as a fresh browser finds it, and loads it again', async () => {
+      const page = loadPersist({
+        seeded: { '/sasjs/drive/old.txt': 'old' },
+        local: {
+          'sasjs-mock-reset': '3',
+          'sasjs-mock-build': 'build-a',
+          'app-setting': 'dark'
+        }
+      })
 
-    await window.SASjsMock.reset()
-    stop()
+      await expect(reset(page)).resolves.toBe(true)
 
-    expect(identityRows.has('current')).toBe(false)
-    expect(rows.has('/sasjs/drive/stored.txt')).toBe(false)
+      // the worker is replaced, by the address the counter names
+      expect(page.actions).toEqual([
+        'local.clear',
+        'local.set sasjs-mock-reset=4',
+        'delete sasjs-mock-host#3',
+        'session.clear',
+        'reload'
+      ])
+      expect([...page.stored]).toEqual([['sasjs-mock-reset', '4']])
+      expect(page.session.size).toBe(0)
+      // the worker is not asked to reset in place: it is replaced, and told to
+      // drop what it is doing so that the new one is not kept waiting
+      expect(page.posted).toEqual([{ type: 'sasjs-abandon' }])
+    })
+
+    it('does not wait for long on a worker that does not answer', async () => {
+      const page = loadPersist()
+      const started = Date.now()
+      await expect(page.window.SASjsMock.reset()).resolves.toBe(true)
+      await task()
+      expect(Date.now() - started).toBeLessThan(4000)
+      expect(page.stored.get('sasjs-mock-reset')).toBe('1')
+      expect(page.window.location.reload).toHaveBeenCalled()
+    })
+
+    it('counts on from a reset another tab made since this page loaded', async () => {
+      const page = loadPersist({ local: { 'sasjs-mock-reset': '3' } })
+      page.stored.set('sasjs-mock-reset', '7')
+      await reset(page)
+      expect(page.stored.get('sasjs-mock-reset')).toBe('8')
+      // the database this page had open is the one it drops
+      expect(page.deleted).toEqual(['sasjs-mock-host#3'])
+    })
+
+    it("keeps another site's counter, which names the database that site reads", async () => {
+      const page = loadPersist({
+        local: { 'sasjs-mock-reset:/other/': '6', 'other-site-setting': 'x' }
+      })
+      await reset(page)
+      expect([...page.stored].sort()).toEqual([
+        ['sasjs-mock-reset', '1'],
+        ['sasjs-mock-reset:/other/', '6']
+      ])
+    })
+
+    it('leaves the reload to a caller that asks to navigate itself', async () => {
+      const page = loadPersist()
+      await reset(page, { reload: false })
+      expect(page.window.location.reload).not.toHaveBeenCalled()
+      expect(page.stored.get('sasjs-mock-reset')).toBe('1')
+    })
+
+    // A browser that refuses local storage can keep no count, so there is no
+    // new worker address and no new database: the site is reset where it
+    // stands, as it was before resets were counted.
+    it('resets the site where it stands when the browser refuses local storage', async () => {
+      const page = loadPersist({
+        storageUnavailable: true,
+        seeded: { '/sasjs/drive/old.txt': 'old' },
+        seededDeleted: ['/sasjs/drive/gone.txt'],
+        seededIdentity: { fixture: FIXTURE, subject: 'sasjsuser' }
+      })
+      await expect(reset(page)).resolves.toBe(true)
+      expect(page.posted).toEqual([{ type: 'sasjs-reset' }])
+      expect(page.rows.size).toBe(0)
+      expect(page.identityRows.size).toBe(0)
+      expect(page.window.location.reload).toHaveBeenCalled()
+    })
+
+    it('fails, having emptied nothing, when storage is refused and the worker cannot reset', async () => {
+      const page = loadPersist({
+        storageUnavailable: true,
+        seeded: { '/sasjs/drive/old.txt': 'old' }
+      })
+      const pending = page.window.SASjsMock.reset()
+      pending.catch(() => {})
+      await settleUntil(() => page.posted.length > 0)
+      page.reply({ type: 'sasjs-reset-ack', error: 'fixture unavailable' })
+      await expect(pending).rejects.toThrow('fixture unavailable')
+      await task()
+      expect(page.rows.get('/sasjs/drive/old.txt')).toBe('old')
+      expect(page.window.location.reload).not.toHaveBeenCalled()
+    })
+
+    it('writes nothing a worker from before the reset reports', async () => {
+      // the worker the reset replaced can still be finishing a job, and what it
+      // reports belongs to the site that is gone
+      const page = loadPersist({ local: { 'sasjs-mock-reset': '3' } })
+      const file = '/sasjs/drive/late.txt'
+      const from = (scriptURL: string) => ({ scriptURL })
+
+      page.reply(
+        { type: 'sasjs-persist', files: { [file]: 'late' } },
+        from('https://host.test/sw.js?v=1&reset=2')
+      )
+      page.reply(
+        { type: 'sasjs-persist', files: { [file]: 'late' } },
+        from('https://host.test/sw.js?v=1')
+      )
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(page.rows.has(file)).toBe(false)
+
+      // this site's own worker is written as before
+      page.reply(
+        { type: 'sasjs-persist', files: { [file]: 'now' } },
+        from('https://host.test/sw.js?v=1&reset=3')
+      )
+      await settleUntil(() => page.rows.get(file) === 'now')
+      expect(page.rows.get(file)).toBe('now')
+    })
+
+    it('loads the page again when another tab resets the site', async () => {
+      const page = loadPersist({ local: { 'sasjs-mock-reset': '3' } })
+
+      // some other key changing is not a reset
+      page.stored.set('app-setting', 'light')
+      page.fire('storage', { key: 'app-setting' })
+      // nor is another site's counter
+      page.stored.set('sasjs-mock-reset:/other/', '9')
+      page.fire('storage', { key: 'sasjs-mock-reset:/other/' })
+      expect(page.window.location.reload).not.toHaveBeenCalled()
+
+      page.stored.set('sasjs-mock-reset', '4')
+      page.fire('storage', { key: 'sasjs-mock-reset' })
+      expect(page.window.location.reload).toHaveBeenCalledTimes(1)
+    })
+
+    it('drops the databases of earlier resets when the site boots', async () => {
+      const controller = { postMessage: jest.fn() }
+      const page = loadPersist({
+        controller,
+        ready: Promise.resolve({}),
+        local: { 'sasjs-mock-reset': '3' },
+        databases: [
+          'sasjs-mock-host',
+          'sasjs-mock-host#2',
+          'sasjs-mock-host#3',
+          // a later reset's database is not this page's to judge
+          'sasjs-mock-host#4',
+          // another site's, and somebody else's altogether
+          'sasjs-mock-host:/other/',
+          'sasjs-mock-host:/other/#1',
+          'sasjs-mock-host#2x',
+          'app-db'
+        ]
+      })
+      const stop = answerAll(controller, page.listeners, () => ({}))
+      await page.window.__sasjsMockPersistReady
+      stop()
+      await settleUntil(() => page.deleted.length === 2)
+      expect(page.deleted.sort()).toEqual([
+        'sasjs-mock-host',
+        'sasjs-mock-host#2'
+      ])
+    })
   })
 })

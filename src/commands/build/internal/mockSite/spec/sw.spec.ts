@@ -8704,6 +8704,65 @@ describe('registered Viya browser jobs', () => {
   })
 })
 
+// A reset replaces this worker with a new one, and a browser will not let the
+// new one take over while this one still has a request open - a job that never
+// finishes would hold the reset up for minutes. So the page tells the worker the
+// site is gone, and every request it has open, or is sent afterwards, is
+// answered at once.
+describe('a worker whose site was reset', () => {
+  it('answers what it has open and everything after, and leaves the page to the static host', async () => {
+    const worker = loadWorker()
+    await worker.runtime.load({
+      [drivePath('services/public/held.js')]:
+        "await fetch('https://outside.example/hold'); _webout = 'late'"
+    })
+    let started!: () => void
+    const reached = new Promise<void>((resolve) => (started = resolve))
+    const originalFetch = global.fetch
+    const outside: string[] = []
+    ;(global as any).fetch = async (url: any, ...args: any[]) => {
+      const target = typeof url === 'string' ? url : url.url
+      if (target === 'https://outside.example/hold') {
+        started()
+        return new Promise(() => {})
+      }
+      outside.push(target)
+      return (originalFetch as any)(url, ...args)
+    }
+    try {
+      const held = worker.dispatch(
+        '/SASjsApi/stp/execute?_program=' +
+          encodeURIComponent(`${appLoc}/services/public/held`)
+      )
+      await reached
+
+      const told = worker.message({ type: 'sasjs-abandon' })
+      expect(told.replies).toEqual([{ type: 'sasjs-abandon-ack' }])
+
+      // the job never finishes, and its request is answered all the same
+      const answer = await held
+      expect(answer.status).toBe(409)
+      expect(await answer.text()).toContain('reset')
+
+      // nothing is served from the site that is gone
+      const later = await worker.dispatch(
+        '/SASjsApi/drive/folder?_folderPath=%2F'
+      )
+      expect(later.status).toBe(409)
+
+      // the page itself is the static host's, so the reload that follows a
+      // reset still gets its index.html and can start the new worker
+      outside.length = 0
+      const page = await worker.dispatch('/')
+      expect(page.status).toBe(200)
+      expect(await page.text()).toContain('static page')
+      expect(outside.length).toBe(1)
+    } finally {
+      global.fetch = originalFetch
+    }
+  })
+})
+
 describe('the emulated Viya estate', () => {
   /** The status, the emulated stamp and the JSON body of one answer. */
   const read = async (response: Promise<Response> | undefined) => {

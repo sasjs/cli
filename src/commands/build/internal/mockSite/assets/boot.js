@@ -116,15 +116,40 @@
       })
     }
 
+    // A reset (`SASjsMock.reset()`, in persist.js) counts itself in
+    // localStorage, and the count is part of the worker's address: registering a
+    // different address is how a browser replaces a worker in every tab of a
+    // site, so the worker that served the site before the reset - and whatever
+    // it was still running - is left behind. The API console and the not-found
+    // page register the same address, because two addresses for one scope
+    // replace each other.
+    function withResetCount(search, scope) {
+      var count = 0
+      try {
+        var stored = localStorage.getItem(
+          'sasjs-mock-reset' + (scope === '/' ? '' : ':' + scope)
+        )
+        if (/^[1-9][0-9]*$/.test(stored || '')) count = Number(stored)
+      } catch (e) {
+        /* a browser that refuses storage has had no reset to count */
+      }
+      if (!count) return search
+      return search + (search ? '&' : '?') + 'reset=' + count
+    }
+
     function register() {
       if (!navigator.serviceWorker)
         return Promise.reject(new Error('service workers are unavailable'))
       try {
         var stamp = new URL(loaderSrc, location.href).search
-        var workerUrl = new URL('../sw.js' + stamp, loaderSrc).href
+        var scope = new URL('../', loaderSrc).pathname
+        var workerUrl = new URL(
+          '../sw.js' + withResetCount(stamp, scope),
+          loaderSrc
+        ).href
         return bounded(
           navigator.serviceWorker.register(workerUrl, {
-            scope: new URL('../', loaderSrc).pathname,
+            scope: scope,
             updateViaCache: 'none'
           }),
           'service worker registration'

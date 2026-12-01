@@ -19,6 +19,8 @@ type Options = {
   fail?: string
   pending?: string
   persist?: Promise<any> | null
+  /** What localStorage holds; `'denied'` for a browser that refuses it. */
+  local?: { [key: string]: string } | 'denied'
   missingBridge?: boolean
   pageLoading?: boolean
 }
@@ -95,6 +97,12 @@ const loadBoot = (options: Options = {}) => {
     body: null
   }
   ;(global as any).navigator = options.noWorker ? {} : { serviceWorker: worker }
+  ;(global as any).localStorage = {
+    getItem: (key: string) => {
+      if (options.local === 'denied') throw new Error('storage is denied')
+      return (options.local && options.local[key]) ?? null
+    }
+  }
   ;(global as any).location = {
     href: pageHref,
     pathname: new URL(pageHref).pathname,
@@ -142,6 +150,7 @@ describe('mock boot', () => {
     delete (global as any).navigator
     delete (global as any).window
     delete (global as any).location
+    delete (global as any).localStorage
   })
 
   it('publishes a stable readiness promise synchronously and registers immediately', async () => {
@@ -231,6 +240,37 @@ describe('mock boot', () => {
       await flush()
       await page.__sasjsMockReady
       expect(registered).toEqual([[url, { scope, updateViaCache: 'none' }]])
+    }
+  )
+
+  // A reset gives the worker a new address, which is how the browser replaces a
+  // worker in every tab of a site: the count the page-side store keeps is added
+  // to the URL, for this site only, and only once there has been a reset.
+  it.each([
+    [{ local: { 'sasjs-mock-reset': '3' } }, '/sw.js?v=abc123&reset=3'],
+    [{ local: { 'sasjs-mock-reset': '3' }, noStamp: true }, '/sw.js?reset=3'],
+    [
+      {
+        href: 'http://localhost:8123/demo/',
+        basePath: '/demo',
+        local: { 'sasjs-mock-reset': '3', 'sasjs-mock-reset:/demo/': '5' }
+      },
+      '/demo/sw.js?v=abc123&reset=5'
+    ],
+    // another site's count, no count, a count that is not one, refused storage
+    [{ local: { 'sasjs-mock-reset:/demo/': '5' } }, '/sw.js?v=abc123'],
+    [{ local: { 'sasjs-mock-reset': '0' } }, '/sw.js?v=abc123'],
+    [{ local: { 'sasjs-mock-reset': '2x' } }, '/sw.js?v=abc123'],
+    [{ local: 'denied' }, '/sw.js?v=abc123']
+  ])(
+    'registers the worker a reset left the site with %#',
+    async (options, worker) => {
+      const { page, registered } = loadBoot(options as Options)
+      await flush()
+      await page.__sasjsMockReady
+      expect(registered.map(([url]) => url)).toEqual([
+        'http://localhost:8123' + worker
+      ])
     }
   )
 

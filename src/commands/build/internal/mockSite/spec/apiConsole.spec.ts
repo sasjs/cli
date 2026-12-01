@@ -521,6 +521,30 @@ describe('the API console', () => {
     )
   })
 
+  it('registers the worker a reset left the site with, as the loader does', async () => {
+    stubScripts()
+    const host = withServiceWorker()
+    localStorage.setItem('sasjs-mock-reset', '3')
+
+    try {
+      await loadConsole(() => {
+        document.head.innerHTML =
+          '<meta name="sasjs-mock-version" content="1.2.3" />'
+        ;(window as any).__sasjsMockPersistReady = Promise.resolve({
+          type: 'sasjs-seed-ack'
+        })
+      })
+
+      await settle(() => host.sw.register.mock.calls.length === 1)
+      expect(host.sw.register.mock.calls[0][0]).toMatch(
+        /\/sw\.js\?v=1\.2\.3&reset=3$/
+      )
+    } finally {
+      // the count names the database too, so it must not reach the next case
+      localStorage.removeItem('sasjs-mock-reset')
+    }
+  })
+
   it('registers the versioned worker, waits for control, and hands over the drive', async () => {
     const { requested } = stubScripts()
     const host = withServiceWorker()
@@ -893,7 +917,10 @@ describe('the API console', () => {
     await loading
     history.replaceState({}, '', '/api-console/')
   })
-  it('reset of a nested console leaves another site session and stamp alone', async () => {
+  // The host's reset is what empties local and session storage; this pins what
+  // the console removes for itself, which is what is left when a page has no
+  // host to ask.
+  it('removes only its own keys itself when a nested console is reset', async () => {
     const reset = jest.fn(async () => {})
     localStorage.setItem('sasjs-mock-build', 'root-stamp')
     sessionStorage.setItem('another-app', 'keep')
@@ -923,7 +950,10 @@ describe('the API console', () => {
     })
 
     await settle(() => reset.mock.calls.length > 0)
-    expect(reset).toHaveBeenCalled()
+    // the console navigates back to itself without the flag, so the host must
+    // not also reload the page: that would load `?reset=1` again, and reset
+    // again, for ever
+    expect(reset).toHaveBeenCalledWith({ reload: false })
     expect(sessionStorage.length).toBe(0)
     history.replaceState({}, '', '/api-console/')
   })

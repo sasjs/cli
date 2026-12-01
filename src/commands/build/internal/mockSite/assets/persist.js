@@ -6,6 +6,10 @@
  * and identity and hands them to the worker; after every service run the worker
  * sends back the files it changed and the identity store's snapshot when a route
  * changed it, and both are written here.
+ *
+ * A reset (`SASjsMock.reset()`) starts the site again as a fresh browser finds
+ * it: a new worker, a new database, empty local and session storage, and the
+ * page loaded again. See `reset` below.
  */
 ;(function () {
   // The asset URL names the generated site's mount even before it is controlled.
@@ -18,7 +22,44 @@
       ? new URL('.', controller.scriptURL).pathname
       : '/'
   const suffix = mount === '/' ? '' : ':' + mount
-  const DB_NAME = 'sasjs-mock-host' + suffix
+  /**
+   * How many times this site has been reset in this browser.
+   *
+   * A reset does not empty the site in place: it counts itself, and the count
+   * names both the database this script opens and the address `boot.js`
+   * registers the worker at. Whatever the old site was still doing when the
+   * visitor reset it - a job that had not finished, a write a tab had queued -
+   * lands in a worker and a database nothing reads again, so it cannot bring old
+   * state back into the new site.
+   *
+   * It is kept in localStorage, which every tab of the site shares, and which is
+   * also how the other tabs hear of a reset (see the `storage` listener below).
+   * A browser that refuses localStorage keeps the one database it always had.
+   */
+  const RESET_KEY_PREFIX = 'sasjs-mock-reset'
+  const RESET_KEY = RESET_KEY_PREFIX + suffix
+  const readResetCount = () => {
+    try {
+      const count = Number(localStorage.getItem(RESET_KEY))
+      return Number.isSafeInteger(count) && count > 0 ? count : 0
+    } catch (e) {
+      return 0
+    }
+  }
+  /** The count a worker was registered under: `boot.js` puts it in its address. */
+  const workerResetCount = (scriptURL) => {
+    try {
+      const stated = new URL(scriptURL).searchParams.get('reset')
+      return /^[1-9][0-9]*$/.test(stated || '') ? Number(stated) : 0
+    } catch (e) {
+      return 0
+    }
+  }
+  const DB_BASE = 'sasjs-mock-host' + suffix
+  const dbNameFor = (count) => (count ? DB_BASE + '#' + count : DB_BASE)
+  // read once: this page serves the site it loaded, and a reset loads it again
+  const RESET_COUNT = readResetCount()
+  const DB_NAME = dbNameFor(RESET_COUNT)
   const FILES = 'files'
   /**
    * The identity the visitor last had: the fixture the worker's store reported
@@ -261,6 +302,71 @@
     })
 
   /**
+   * Tells the worker that controls this page that its site has been reset, and
+   * waits - briefly - for it to say it has answered what it had open.
+   *
+   * The wait is short on purpose. A worker that does not answer is one the
+   * browser has stopped, which has nothing open; the reset carries on.
+   */
+  const abandonWorker = () =>
+    new Promise((resolve) => {
+      const sw = navigator.serviceWorker
+      const worker = sw && sw.controller
+      if (!worker) return resolve()
+      let timer
+      const done = () => {
+        clearTimeout(timer)
+        sw.removeEventListener('message', heard)
+        resolve()
+      }
+      const heard = (ev) => {
+        if (ev.data && ev.data.type === 'sasjs-abandon-ack') done()
+      }
+      timer = setTimeout(done, 1500)
+      sw.addEventListener('message', heard)
+      try {
+        worker.postMessage({ type: 'sasjs-abandon' })
+      } catch (e) {
+        // a worker that cannot be told is one that is already gone
+        done()
+      }
+    })
+
+  /** Asks the browser to delete a database; the answer is not waited for. */
+  const dropDatabase = (name) => {
+    try {
+      indexedDB.deleteDatabase(name)
+    } catch (e) {
+      /* it is unreachable either way: nothing opens this name again */
+    }
+  }
+
+  /**
+   * Drops the databases earlier resets left behind.
+   *
+   * A reset asks for its own to be deleted, but a tab that still had it open
+   * delays that, and a browser closed in between forgets it. Only names this
+   * site made, and only ones older than the one this page reads.
+   */
+  const dropOlderDatabases = async () => {
+    if (!RESET_COUNT || typeof indexedDB.databases !== 'function') return
+    try {
+      for (const { name } of await indexedDB.databases()) {
+        if (typeof name !== 'string') continue
+        const numbered =
+          name.startsWith(DB_BASE + '#') &&
+          /^[1-9]\d*$/.test(name.slice(DB_BASE.length + 1))
+        const older =
+          name === DB_BASE ||
+          (numbered && Number(name.slice(DB_BASE.length + 1)) < RESET_COUNT)
+        if (older) dropDatabase(name)
+      }
+    } catch (e) {
+      /* housekeeping: the site runs the same with them left behind */
+    }
+  }
+
+  /**
    * Asks the worker and waits for its answer.
    *
    * `controller` is the worker the caller means to talk to. A handshake that
@@ -312,6 +418,16 @@
       ev.source &&
       ev.source.scriptURL &&
       new URL('.', ev.source.scriptURL).pathname !== mount
+    )
+      return
+    // A worker from before a reset can still be finishing a job, and what it
+    // reports belongs to the site that is gone. Its address carries the count it
+    // was registered under, which is how it is told from this site's own.
+    if (
+      data.type === 'sasjs-persist' &&
+      ev.source &&
+      ev.source.scriptURL &&
+      workerResetCount(ev.source.scriptURL) !== RESET_COUNT
     )
       return
     if (data.type === 'sasjs-persist') {
@@ -510,14 +626,102 @@
       setTimeout(() => URL.revokeObjectURL(url), 10000)
       return Object.keys(files).length
     },
-    reset: async () => {
-      const answer = await askWorker({ type: 'sasjs-reset' }, 'sasjs-reset-ack')
-      if (answer.error) throw new Error(answer.error)
-      await clearAll()
-      await clearIdentity()
+    /**
+     * Starts the site again, as a browser that has never visited it finds it.
+     *
+     * Nothing is cleared in place. The reset is counted, and the count names the
+     * site that loads next: a worker at a new address (`boot.js` adds the count
+     * to it), which replaces the old worker in every tab, and a new, empty
+     * database. Local and session storage are emptied. Work the old site still
+     * had in flight is not waited for and not stopped: its requests are answered
+     * at once (the worker is told the site is gone), and whatever it goes on to
+     * write lands in a worker and a database nothing reads again.
+     *
+     * The page is loaded again at the end, and so is every other tab of the
+     * site. A caller that navigates itself passes `{ reload: false }`.
+     */
+    reset: async (options) => {
+      let moved = false
+      try {
+        // counted on from what storage holds now: another tab may have reset
+        // the site since this page loaded
+        const next = Math.max(RESET_COUNT, readResetCount()) + 1
+        // every site on this origin keeps its counter here, and the counter is
+        // what names the worker and the database a site uses - so the others
+        // are put back
+        const others = []
+        for (let index = 0; index < localStorage.length; index++) {
+          const key = localStorage.key(index)
+          if (
+            key &&
+            key !== RESET_KEY &&
+            (key === RESET_KEY_PREFIX || key.startsWith(RESET_KEY_PREFIX + ':'))
+          )
+            others.push([key, localStorage.getItem(key)])
+        }
+        localStorage.clear()
+        for (const [key, value] of others) localStorage.setItem(key, value)
+        localStorage.setItem(RESET_KEY, String(next))
+        moved = readResetCount() === next
+      } catch (e) {
+        /* a browser that refuses storage: handled below */
+      }
+
+      if (moved) {
+        // Not awaited: a tab that still has the old database open delays the
+        // delete until it loads again, and nothing reads that database now.
+        // Whatever is left behind is dropped by the next boot.
+        dropDatabase(DB_NAME)
+        // The old site is gone, and its worker is told so: a browser does not
+        // let the new worker take over while the old one has a request open,
+        // and a job that never finishes would hold the reset up.
+        await abandonWorker()
+      } else {
+        // No counter can be kept, so there is no new worker address and no new
+        // database to move to. The site is reset where it stands, as it was
+        // before resets were counted: the worker re-seeds its drive, and the
+        // one database is emptied. Work in flight is not fenced off here.
+        const answer = await askWorker(
+          { type: 'sasjs-reset' },
+          'sasjs-reset-ack'
+        )
+        if (answer.error) throw new Error(answer.error)
+        await clearAll()
+        await clearIdentity()
+      }
+      try {
+        sessionStorage.clear()
+      } catch (e) {
+        /* nothing to clear in a browser that refuses it */
+      }
+
+      if (!options || options.reload !== false)
+        // a task, so the caller's promise resolves first
+        setTimeout(() => {
+          try {
+            window.location.reload()
+          } catch (e) {
+            /* a page that cannot reload stays as it is until it is loaded again */
+          }
+        }, 0)
       return true
     }
   }
+
+  /**
+   * Another tab reset the site: this one is still showing the old one, through
+   * the old worker, and is loaded again so that it shows the new.
+   */
+  if (typeof window.addEventListener === 'function')
+    window.addEventListener('storage', (event) => {
+      if (!event || event.key !== RESET_KEY) return
+      if (readResetCount() === RESET_COUNT) return
+      try {
+        window.location.reload()
+      } catch (e) {
+        /* it loads the new site the next time it is opened */
+      }
+    })
 
   /** Whether a fixture declares an account: the one check both decisions use. */
   const declaresAccount = (fixture, username) =>
@@ -787,6 +991,7 @@
     window.__sasjsMockBoot = await boot(files, stored, deleted)
     if (window.__sasjsMockBoot && !window.__sasjsMockBoot.error)
       keepBuildStamp(stamp)
+    dropOlderDatabases()
     return window.__sasjsMockBoot
   })()
   // The loader attaches its own observer after this script's load event.
