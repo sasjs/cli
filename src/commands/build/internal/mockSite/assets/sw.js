@@ -1837,7 +1837,9 @@ const computeExecutor =
       }
       if (output.error) return fail('JavaScript twin failed.')
       if (output.binary) return fail('Binary webout is not supported.')
-      PROBE.executed.push({ selector, sessionId, user: subject && subject.userId, hadToken: !!token })
+      PROBE.executed.push({ selector, sessionId, user: subject && subject.userId, hadToken: !!token,
+        types: Object.fromEntries(['_DEBUG', '_webin_file_count', 'sasjs1data0'].filter((k) => k in vars).map((k) => [k, typeof vars[k] + ':' + vars[k]])),
+        proto: Object.getPrototypeOf(vars) === null })
       const log = output.log
         ? `[sasjs mock: JavaScript console output, not a SAS log]\n${output.log}`
         : '[sasjs mock: JavaScript twin, not SAS]'

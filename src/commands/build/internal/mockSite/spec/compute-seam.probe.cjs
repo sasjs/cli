@@ -387,6 +387,8 @@ async function main() {
     const inputData = { people: [ { NAME: 'Zoë, "Z"', COUNT: 3 }, { NAME: 'Ann', COUNT: 4 } ], settings: [{ KEY: 'theme', VALUE: 'dark' }] }
     results.inputsVars = await adapter('services/inputs', inputData, false)
     results.inputsUpload = await adapter('services/inputs', { input: [{ value: 'file;upload' }] }, false)
+    const bigData = { big: [{ TEXT: 'x'.repeat(17000) }] }
+    results.inputsChunked = await adapter('services/inputs', bigData, false)
     results.unregisteredAdapter = await adapter('services/tasked', null, false)
     const tok = await ev(`(async()=>{const r=await fetch('/SASLogon/oauth/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:${JSON.stringify(password)}});const b = await r.json(); return {access_token:b.access_token, refresh_token:b.refresh_token}})()`)
     results.caseBearer = await adapter('services/case', null, false, JSON.stringify(tok))
@@ -431,6 +433,10 @@ async function main() {
     check('compute adapter debug returns twin output', JSON.stringify(results.caseDebug.ok) === '{"answer":42}' || JSON.stringify(results.caseDebug.ok?.result) === '{"answer":42}')
     check('compute adapter variable tables', JSON.stringify(results.inputsVars.ok) === JSON.stringify(inputData))
     check('compute adapter uploaded tables', JSON.stringify(results.inputsUpload.ok) === JSON.stringify({ input: [{ value: 'file;upload' }] }))
+    check('compute adapter chunked table', JSON.stringify(results.inputsChunked.ok) === JSON.stringify(bigData))
+    const probeTypes = await ev(`new Promise((resolve)=>{navigator.serviceWorker.addEventListener('message',function h(e){if(e.data&&e.data.type==='probe-state-ack'){navigator.serviceWorker.removeEventListener('message',h);resolve(e.data.probe.executed.map(x=>({types:x.types,proto:x.proto})))}});navigator.serviceWorker.controller.postMessage({type:'probe-state'})})`)
+    console.log('EXECUTOR VARIABLE TYPES ' + JSON.stringify(probeTypes.filter((x) => Object.keys(x.types).length)))
+    check('executor received only text for numeric protocol variables', probeTypes.every((x) => Object.values(x.types).every((v) => v.startsWith('string:'))) && probeTypes.some((x) => x.types._DEBUG === 'string:131') && probeTypes.some((x) => x.types._webin_file_count === 'string:1') && probeTypes.some((x) => /^string:[1-9]\d*$/.test(x.types.sasjs1data0 || '')))
     check('compute adapter bearer', JSON.stringify(results.caseBearer.ok) === '{"answer":42}')
     check('arbitrary SAS fails', pre.sas.state === 'failed' && pre.sas.webout.status !== 200)
     check('wrong twin token fails', pre.wrongToken.state === 'failed')
