@@ -149,11 +149,13 @@ executed or discovered.
 Adapter `runAsTask: true` on the web path appends `_executionTasks=true` (and
 `_debug=128` when debugging). A service posted as `_program` still runs as it
 did before job registration, with those controls ignored. A registered `_job`
-selector carrying `_executionTasks`, `_form`, `_prompts`, a `_debug` other than
-`0`/`131` or an `_action` other than `execute` is refused with 400
-`Unsupported Viya web-job request.` before execution, matching sasjs/server's
-local JS jobs; use `runAsTask: false` or the JES path (`useComputeApi: false`)
-for registered jobs.
+selector carrying `_executionTasks`, `_form`, `_prompts`, a `_debug` that is
+neither `0`, `131` nor a keyword list, or an `_action` other than `execute` is
+refused with 400 `Unsupported Viya web-job request.` before execution, matching
+sasjs/server's local JS jobs; use `runAsTask: false` or the JES path
+(`useComputeApi: false`) for registered jobs.
+
+Viya's `_debug` is a level or a comma-separated list of keywords (`log`, `fields`, `time`, `trace`). On a `POST` to `/SASJobExecution`, with either selector, a list that names `log` (`_debug=log`, `_debug=log,results`) is answered with the same debug page as `_debug=131`, and a list without it runs with no debug output. The service reads a keyword list as the text that was sent, here and on the JES path. Answering a keyword list with the 131 page is this mock's choice; it has not been compared with a captured Viya response.
 
 The registered JavaScript runs with the existing mock runtime's drive access, so
 only register code the project trusts. Responses identify the emulation with

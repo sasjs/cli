@@ -676,8 +676,14 @@ async function main() {
       const debug = await call('/SASJobExecution?_job=' + uri + '&_debug=131', admin, { method: 'POST' });
       const match = /src=(\\/SASJobExecution\\/\\?_fileid=[^>]+)><\\/iframe>/.exec(debug.text);
       if (!match) throw Error('missing debug iframe: ' + debug.status + ' ' + debug.text);
+      const keyword = await call('/SASJobExecution?_job=' + uri + '&_debug=' + encodeURIComponent('log,results'), admin, { method: 'POST' });
+      const keywordMatch = /src=(\\/SASJobExecution\\/\\?_fileid=[^>]+)><\\/iframe>/.exec(keyword.text);
       return {
         debug,
+        keyword,
+        keywordOutput: keywordMatch ? await call(keywordMatch[1], admin) : { status: 0, text: 'missing keyword debug iframe' },
+        keywordPlain: await call('/SASJobExecution?_job=' + uri + '&_debug=' + encodeURIComponent('fields,time'), admin, { method: 'POST' }),
+        keywordBad: await call('/SASJobExecution?_job=' + uri + '&_debug=' + encodeURIComponent('log;x'), admin, { method: 'POST' }),
         owner: await call(match[1], admin),
         other: await call(match[1], restricted),
         invalid: await call(match[1], 'invalid-token'),
@@ -690,6 +696,16 @@ async function main() {
       };
     })()`)
     assert.equal(security.debug.status, 200)
+    // a keyword list naming the log is answered like 131; one without it runs
+    // plainly; anything that is not a keyword list is refused
+    assert.equal(security.keyword.status, 200)
+    assert.match(security.keyword.text, /JS mock \(not SAS\)/)
+    assert.match(security.keyword.text, /fixture job log/)
+    assert.equal(security.keywordOutput.text, '{"answer":42}')
+    assert.equal(security.keywordPlain.status, 200)
+    assert.equal(security.keywordPlain.text, '{"answer":42}')
+    assert.equal(security.keywordBad.status, 400)
+    assert.equal(security.keywordBad.text, 'Unsupported Viya web-job request.')
     assert.equal(security.owner.text, '{"answer":42}')
     assert.notEqual(security.other.status, 200)
     assert.equal(security.invalid.status, 401)
@@ -711,7 +727,7 @@ async function main() {
     ])
       assert.doesNotMatch(security[key].text, /"answer":42/)
     console.log(
-      'PASS controlled browser: debug ownership, invalid bearer, denied definition grant and malformed multipart'
+      'PASS controlled browser: debug ownership, keyword debug, invalid bearer, denied definition grant and malformed multipart'
     )
     const parent = await fetchInPage('GET', '/folders/folders/@item?path=%2F')
     assert.equal(parent.status, 200)
