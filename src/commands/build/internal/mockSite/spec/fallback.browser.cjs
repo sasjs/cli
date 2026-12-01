@@ -299,6 +299,44 @@ async function main() {
       )
     }
 
+    // 1b. after a reset, the deep link installs the worker the reset left the
+    // site with. A reset counts itself in localStorage and the count is part of
+    // the worker's address (host/boot.js registers the same one): this page
+    // registering the uncounted address would bring the old worker back.
+    {
+      const s = await site(WORKER_ANSWERS)
+      servers.push(s.server)
+      const c = await openCase(browser, { disableCookies: false })
+      // storage is per origin, so it is set from a document of this one - the
+      // host's plain 404, which runs none of the page's script
+      await c.send('Page.navigate', { url: s.origin + '/404.js' })
+      for (let n = 0; n < 100; n++) {
+        if ((await c.evalJS('location.origin').catch(() => '')) === s.origin)
+          break
+        await sleep(50)
+      }
+      await c.evalJS("localStorage.setItem('sasjs-mock-reset', '4')")
+      s.hits.length = 0
+      await c.send('Page.navigate', { url: s.origin + DEEP_LINK })
+      const text = await settle(
+        c.evalJS,
+        (t) => t.includes(MARKER) || t.includes(SILENT)
+      )
+      assert.ok(
+        text.includes(MARKER),
+        `the worker never answered the deep link after a reset (page said: ${JSON.stringify(text.slice(0, 80))})`
+      )
+      const swFetches = s.hits.filter((p) => p.startsWith('/sw.js'))
+      assert.ok(
+        swFetches.length > 0 &&
+          swFetches.every((p) => p === `/sw.js?v=${HOST_VERSION}&reset=4`),
+        `the worker was not fetched by the address the reset left: ${JSON.stringify(swFetches)}`
+      )
+      console.log(
+        'fallback: after a reset, a deep link installs the worker the reset left'
+      )
+    }
+
     // 2. the worker never answers: the cap ends on a message, once
     {
       const s = await site(WORKER_SILENT)

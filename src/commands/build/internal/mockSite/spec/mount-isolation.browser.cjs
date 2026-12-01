@@ -99,8 +99,8 @@ async function main() {
         let text = data.toString()
         text = text
           .replace(
-            "const DB_NAME = 'sasjs-mock-host' + suffix",
-            "const DB_NAME = 'sasjs-mock-host'"
+            "const DB_BASE = 'sasjs-mock-host' + suffix",
+            "const DB_BASE = 'sasjs-mock-host'"
           )
           .replace(
             "const BUILD_STAMP_KEY = 'sasjs-mock-build' + suffix",
@@ -244,11 +244,13 @@ async function main() {
       true
     )
     assert.equal(await evaluate(b, '!!window.SASjsMock'), false)
-    await evaluate(a, 'window.SASjsMock.reset()')
+    // A reset leaves the site as a fresh browser finds it, which ends with the
+    // page being loaded again; the harness does that itself so it can wait.
+    await evaluate(a, 'window.SASjsMock.reset({ reload: false })')
+    await navigate(a, '')
     console.log('PASS reset ignores controlled pages without persistence')
 
     // A storage failure in a different page does not veto this page's reset.
-    // All pages share IndexedDB; this is not a cross-tab durability guarantee.
     await navigate(b, '')
     const uploaded = await evaluate(
       a,
@@ -268,9 +270,10 @@ async function main() {
     )
     const resetError = await evaluate(
       a,
-      `(async () => { try { await window.SASjsMock.reset(); return null } catch (e) { return e.message } })()`
+      `(async () => { try { await window.SASjsMock.reset({ reload: false }); return null } catch (e) { return e.message } })()`
     )
     assert.equal(resetError, null)
+    await navigate(a, '')
     stored = await evaluate(a, 'window.SASjsMock.readAll()')
     const live = await evaluate(a, 'window.SASjsMock.snapshot()')
     assert.ok(!Object.keys(stored).some((key) => key.endsWith('/durable.txt')))

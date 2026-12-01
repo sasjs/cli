@@ -210,8 +210,21 @@
     return
   }
 
+  /* A reset gives the worker a new address: the count persist.js keeps is part
+   * of it, exactly as in host/boot.js, because two addresses for one scope
+   * replace each other. */
+  var resets = ''
+  try {
+    var counted = localStorage.getItem(
+      'sasjs-mock-reset' + ('__BASE__' ? ':__BASE__/' : '')
+    )
+    if (/^[1-9][0-9]*$/.test(counted || '')) resets = '&reset=' + counted
+  } catch (e) {
+    /* a browser that refuses storage has had no reset to count */
+  }
+
   navigator.serviceWorker
-    .register('__BASE__/sw.js?v=__HOST_VERSION__', {
+    .register('__BASE__/sw.js?v=__HOST_VERSION__' + resets, {
       updateViaCache: 'none'
     })
     .then(function (reg) {

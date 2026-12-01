@@ -81,8 +81,16 @@ name is reserved: it is never included in a deployment tree.
 when set). It is a folder of static files that runs the project's services in a
 service worker and keeps its drive in IndexedDB. Page-side writes rejected by
 IndexedDB are not retried, and overlapping writes or concurrent tabs can race.
-Reset clears the shared storage from the requesting page after resetting the
-worker; it does not coordinate other tabs or provide transactional isolation.
+
+A reset (`window.SASjsMock.reset()`, or `?reset=1` on the API console) leaves the
+site as a browser that has never visited it finds it: the service worker is
+replaced by a new one, the drive and the accounts move to a new, empty database,
+local and session storage are cleared, and the page is loaded again - as is every
+other open tab of the site. Work the old site still had in flight is not waited
+for: its requests are answered `409` at once, and anything it goes on to write
+lands in the old worker and the old database, which nothing reads again. Local
+storage belongs to the whole origin, so a reset also clears the keys of any other
+application served from the same host.
 
 ```
 npx http-server sasjsresults/mock     # or any static server

@@ -3957,6 +3957,28 @@ const handle = async (request, url) => {
   return response
 }
 
+/**
+ * Set once the page says the site this worker serves has been reset.
+ *
+ * A reset replaces this worker with one at a new address, and a browser does
+ * not let the new one take over while this one still has a request open: a job
+ * that never finishes would hold the reset up for minutes. So every request
+ * that is open is answered at once, and so is every one that arrives afterwards.
+ * The work behind them is not stopped - it cannot be - but nothing it produces
+ * is read again: the page ignores what this worker reports from here on, and
+ * the site that loads next has a database of its own.
+ */
+let siteWasReset = false
+let announceReset
+const siteReset = new Promise((resolve) => (announceReset = resolve))
+const resetAnswer = () =>
+  new Response(
+    JSON.stringify({
+      message: 'The mock site was reset; this request belonged to the old one.'
+    }),
+    { status: 409, headers: { 'content-type': 'application/json' } }
+  )
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
   if (url.origin !== self.location.origin) return
@@ -3968,16 +3990,24 @@ self.addEventListener('fetch', (event) => {
   // broken API route can cost a client its data; it must not cost the app its
   // page.
   if (path === '/') {
+    // after a reset the page is the static host's alone: the load that follows
+    // must get its index.html, which is what starts the new worker
+    const fromStaticHost = () => fetch(event.request)
     event.respondWith(
-      (async () => {
-        try {
-          const response = await handle(event.request, url)
-          if (response && response.status < 400) return response
-        } catch (e) {
-          /* fall through to the static host */
-        }
-        return fetch(event.request)
-      })()
+      siteWasReset
+        ? fromStaticHost()
+        : Promise.race([
+            (async () => {
+              try {
+                const response = await handle(event.request, url)
+                if (response && response.status < 400) return response
+              } catch (e) {
+                /* fall through to the static host */
+              }
+              return fromStaticHost()
+            })(),
+            siteReset.then(fromStaticHost)
+          ])
     )
     return
   }
@@ -3997,7 +4027,11 @@ self.addEventListener('fetch', (event) => {
   if (/^\/api\/?$/i.test(path)) return
 
   if (!isAnswered(path)) return
-  event.respondWith(handle(event.request, url))
+  event.respondWith(
+    siteWasReset
+      ? resetAnswer()
+      : Promise.race([handle(event.request, url), siteReset.then(resetAnswer)])
+  )
 })
 
 // ------------------------------------------------------------- host messages
@@ -4006,6 +4040,13 @@ self.addEventListener('message', (event) => {
   const reply = (message) => event.source && event.source.postMessage(message)
 
   switch (data.type) {
+    // the page reset the site: see `siteWasReset`
+    case 'sasjs-abandon':
+      siteWasReset = true
+      announceReset()
+      reply({ type: 'sasjs-abandon-ack' })
+      break
+
     case 'sasjs-load':
       event.waitUntil(
         bootIdentity(data)
