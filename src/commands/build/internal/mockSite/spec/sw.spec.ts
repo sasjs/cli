@@ -6399,6 +6399,176 @@ describe('service worker host', () => {
       expect(await output.json()).toEqual({ answer: 42 })
     })
 
+    // Viya's _DEBUG is a level or a comma-separated list of keywords
+    // (`_debug=log,results`). A list naming `log` is answered like 131; a list
+    // without it runs with no debug output; the job reads the list as text.
+    const keywordTwin =
+      "console.log('keyword twin log'); fs.writeFileSync('/sasjs/drive/files/keyword-marker','ran'); _webout = JSON.stringify({debug: typeof _debug === 'undefined' ? null : String(_debug)})"
+    const keywordRequests = (uri: string, debug: string) => {
+      const form = new FormData()
+      form.append('_debug', debug)
+      return [
+        [`${uri}&_debug=${encodeURIComponent(debug)}`, { method: 'POST' }],
+        [uri, { method: 'POST', body: form }]
+      ] as const
+    }
+    const iframeOf = (page: string) =>
+      /src=(\/SASJobExecution\/\?_fileid=[^>]+)><\/iframe>/.exec(page)
+
+    it.each(['log', 'LOG,results', 'fields, log'])(
+      'answers a keyword _debug naming the log with the 131 debug page: %s',
+      async (debug) => {
+        const program = `${appLoc}/services/public/keywordjob`
+        ;(global as any).__viyaMockJobs = [program]
+        const worker = seeded()
+        await worker.runtime.load({
+          [drivePath('services/public/keywordjob.js')]: keywordTwin
+        })
+        const frame = (page: string) =>
+          page
+            .replace(/<pre>[\s\S]*<\/pre>/, '<pre></pre>')
+            .replace(/_fileid=[^>]+/, '_fileid=')
+        for (const selector of [
+          `_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`,
+          `_program=${program}`
+        ]) {
+          const uri = `/SASJobExecution?${selector}`
+          const numeric = await worker.dispatch(`${uri}&_debug=131`, {
+            method: 'POST'
+          })
+          expect(numeric.status).toBe(200)
+          const numericPage = await numeric.text()
+          for (const [url, init] of keywordRequests(uri, debug)) {
+            const response = await worker.dispatch(url, init)
+            expect(response.status).toBe(200)
+            expect(response.headers.get('content-type')).toBe(
+              numeric.headers.get('content-type')
+            )
+            const page = await response.text()
+            expect(page).toContain('JS mock (not SAS)')
+            expect(page).toContain('keyword twin log')
+            expect(frame(page)).toBe(frame(numericPage))
+            const match = iframeOf(page)
+            expect(match).not.toBeNull()
+            const output = await worker.dispatch(match![1])
+            expect(output.status).toBe(200)
+            // the job reads the keyword list as the text that was sent
+            expect(await output.json()).toEqual({ debug })
+          }
+        }
+      }
+    )
+
+    it('runs a keyword _debug that does not name the log with no debug output', async () => {
+      const program = `${appLoc}/services/public/keywordjob`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/keywordjob.js')]: keywordTwin
+      })
+      for (const selector of [
+        `_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`,
+        `_program=${program}`
+      ]) {
+        const uri = `/SASJobExecution?${selector}`
+        const plain = await worker.dispatch(uri, { method: 'POST' })
+        expect(plain.status).toBe(200)
+        for (const [url, init] of keywordRequests(uri, 'fields,time')) {
+          const response = await worker.dispatch(url, init)
+          expect(response.status).toBe(200)
+          expect(response.headers.get('content-type')).toBe(
+            plain.headers.get('content-type')
+          )
+          const body = await response.text()
+          expect(body).not.toContain('keyword twin log')
+          expect(JSON.parse(body)).toEqual({ debug: 'fields,time' })
+        }
+      }
+    })
+
+    it.each(['log;x', 'log,', ',log', '12abc', '128', 'log\n,time'])(
+      'refuses a registered job _debug that is neither 131 nor a keyword list: %s',
+      async (debug) => {
+        const program = `${appLoc}/services/public/keywordjob`
+        ;(global as any).__viyaMockJobs = [program]
+        const worker = seeded()
+        await worker.runtime.load({
+          [drivePath('services/public/keywordjob.js')]: keywordTwin
+        })
+        const uri = `/SASJobExecution?_job=/jobDefinitions/definitions/${encodeURIComponent(program)}`
+        for (const [url, init] of keywordRequests(uri, debug)) {
+          const response = await worker.dispatch(url, init)
+          expect(response.status).toBe(400)
+          expect(await response.text()).toBe(
+            'Unsupported Viya web-job request.'
+          )
+        }
+        expect(await worker.runtime.driveStore.exists('/keyword-marker')).toBe(
+          false
+        )
+      }
+    )
+
+    it('applies the keyword rules to a recorded SAS program posted to the tier', async () => {
+      ;(global as any).__sasTranscript = {
+        [`${appLoc}/services/public/report.sas`]: {
+          webout: '{"SYSSITE":"00000000"}',
+          log: 'NOTE: recorded',
+          print: 'The SAS System'
+        }
+      }
+      try {
+        const worker = loadWorker()
+        worker.runtime.load({
+          [drivePath('services/public/report.sas')]: 'data work.class; run;'
+        })
+        const uri = `/SASJobExecution?_program=${appLoc}/services/public/report`
+        const post = async (debug?: string) => {
+          const response = await worker.dispatch(
+            debug === undefined
+              ? uri
+              : `${uri}&_debug=${encodeURIComponent(debug)}`,
+            { method: 'POST' }
+          )
+          return { status: response.status, text: await response.text() }
+        }
+        const plain = await post()
+        expect(plain).toEqual({ status: 200, text: '{"SYSSITE":"00000000"}' })
+        const numeric = await post('131')
+        expect(numeric.status).toBe(200)
+        expect(numeric.text).toContain('NOTE: recorded')
+        // naming the log answers what 131 answers; not naming it answers the
+        // plain run
+        expect(await post('log,results')).toEqual(numeric)
+        expect(await post('fields,time')).toEqual(plain)
+      } finally {
+        delete (global as any).__sasTranscript
+      }
+    })
+
+    it('hands a JES keyword _DEBUG to the job as sent', async () => {
+      const program = `${appLoc}/services/public/keywordjes`
+      ;(global as any).__viyaMockJobs = [program]
+      const worker = seeded()
+      await worker.runtime.load({
+        [drivePath('services/public/keywordjes.js')]:
+          "_webout = JSON.stringify({debug: typeof _DEBUG === 'undefined' ? null : _DEBUG})"
+      })
+      const response = await worker.dispatch(
+        '/jobExecution/jobs',
+        runRequest({
+          jobDefinition: { program },
+          arguments: { _program: program, _DEBUG: 'log,results' }
+        })
+      )
+      expect(response.status).toBe(201)
+      const job = (await response.json()) as any
+      const output = await worker.dispatch(
+        `${job.results['_webout.json']}/content`
+      )
+      expect(await output.json()).toEqual({ debug: 'log,results' })
+    })
+
     it('rejects body-only job selectors instead of stubbing them', async () => {
       const worker = seeded()
       const form = new FormData()

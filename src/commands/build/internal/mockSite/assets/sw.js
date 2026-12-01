@@ -277,6 +277,26 @@ const tierDebugOn = (value) => {
   return /^[+-]?\d+$/.test(text) ? Number(text) >= 131 : true
 }
 
+// Viya's own `_DEBUG` is a level (bit flags: 128 the log, 2 timing, 1 the
+// fields, 2048 trace) or a comma-separated list of the keywords for them
+// (`_debug=log`, `_debug=fields,log,time,trace`), and the job receives either as
+// text. On the Viya web tier a list naming `log` is answered like 131, with the
+// debug page; a list without it runs with no debug output, because that page is
+// the only debug output this mock produces. Answering a keyword list with the
+// 131 page is this mock's choice, not a captured Viya response. sasjs/server
+// applies the same rules in api/src/routes/viya/viyaDebug.ts.
+// Spaces and tabs only: a line break is not part of any debug value.
+const VIYA_DEBUG_KEYWORDS = /^[ \t]*[A-Za-z]+([ \t]*,[ \t]*[A-Za-z]+)*[ \t]*$/
+const viyaDebugKeywords = (value) =>
+  typeof value === 'string' && VIYA_DEBUG_KEYWORDS.test(value)
+const viyaDebugWantsLog = (value) =>
+  viyaDebugKeywords(value) &&
+  value.split(',').some((keyword) => keyword.trim().toLowerCase() === 'log')
+// What a registered `_job` selector refuses: every level but 0 and 131, and
+// anything that is not a keyword list.
+const viyaJobDebugRefused = (value) =>
+  !['', '0', '131'].includes(value) && !viyaDebugKeywords(value)
+
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (event) =>
   event.waitUntil(self.clients.claim())
@@ -853,7 +873,7 @@ class BrowserRuntime extends API.MemorySessionHost {
     const tier = Boolean(params[TIER_FRAME])
     const execution = params[EXECUTION_FRAME]
     const registeredProgram = params[REGISTERED_JS_FRAME]
-    const viyaWebDebug = params[VIYA_WEB_DEBUG]
+    const viyaWeb = params[VIYA_WEB_DEBUG]
     delete params[VIYA_WEB_DEBUG]
     delete params[REGISTERED_JS_FRAME]
     delete params[EXECUTION_FRAME]
@@ -872,6 +892,14 @@ class BrowserRuntime extends API.MemorySessionHost {
       : tier
         ? tierDebugOn(params._debug)
         : params._debug !== undefined
+    // A Viya web job reads a keyword list as the text that was sent. The package
+    // has normalised it to a number by now, the way the other tiers want it.
+    if (viyaWeb && viyaWeb.keywords !== undefined) {
+      for (const name of Object.keys(params))
+        if (name.toLowerCase() === '_debug') params[name] = viyaWeb.keywords
+      if (!Object.keys(params).some((name) => name.toLowerCase() === '_debug'))
+        params._debug = viyaWeb.keywords
+    }
 
     const resolved =
       program.code === undefined ? R.resolveProgram(program.path) : undefined
@@ -918,7 +946,9 @@ class BrowserRuntime extends API.MemorySessionHost {
       const result = await R.run(payload)
       if (result.error) throw runFailure(result.error)
 
-      artifact = artifactOf(result, viyaWebDebug ? false : debug, Boolean(sas9))
+      // the debug page carries the log itself, and a keyword list that does not
+      // ask for the log gets none, so neither is framed
+      artifact = artifactOf(result, viyaWeb ? false : debug, Boolean(sas9))
     }
     // A trigger must not register a result after its originating job was reset.
     assertCurrentViyaJob(execution)
@@ -2753,8 +2783,12 @@ const runRoute = async (
   execution,
   inherited,
   registeredProgram,
-  viyaWebDebug
+  viyaWeb
 ) => {
+  // `viyaWeb` is set for a Viya web job that asked for debug output this host
+  // answers itself: `page` for the debug page, `keywords` for a keyword list,
+  // which the job reads as the text that was sent.
+  const viyaWebDebug = Boolean(viyaWeb && viyaWeb.page)
   // A program may read any file it likes - the drive is its filesystem - so
   // every piece of a sharded drive is fetched here rather than guessed from the
   // request. That is deliberately the whole drive and not just the app being
@@ -2807,7 +2841,7 @@ const runRoute = async (
   if (tier && !sas9) vars[TIER_FRAME] = true
   vars[EXECUTION_FRAME] = execution
   if (registeredProgram) vars[REGISTERED_JS_FRAME] = registeredProgram
-  if (viyaWebDebug) vars[VIYA_WEB_DEBUG] = true
+  if (viyaWeb) vars[VIYA_WEB_DEBUG] = viyaWeb
 
   const runRequest = {
     source: code ? 'code' : 'program',
@@ -2854,9 +2888,12 @@ const runRoute = async (
         // splits the three parts on the separator it writes
         code
           ? true
-          : tier && !sas9
-            ? tierDebugOn(vars._debug)
-            : vars._debug !== undefined
+          : viyaWeb && viyaWeb.keywords !== undefined
+            ? // a keyword list on a Viya web job: the log only when it is named
+              viyaWebDebug
+            : tier && !sas9
+              ? tierDebugOn(vars._debug)
+              : vars._debug !== undefined
       )
     )
   }
@@ -3405,7 +3442,7 @@ const routeRequest = async (
         ['_executiontasks', '_form', '_prompts'].includes(name) ||
         (name === '_action' &&
           (typeof value !== 'string' || value.toLowerCase() !== 'execute')) ||
-        (name === '_debug' && !['', '0', '131'].includes(value))
+        (name === '_debug' && viyaJobDebugRefused(value))
     )
   )
     return text('Unsupported Viya web-job request.', 400)
@@ -3688,7 +3725,7 @@ const routeRequest = async (
               '_form',
               '_prompts'
             ].includes(key) ||
-            (key === '_debug' && !['', '0', '131'].includes(value)) ||
+            (key === '_debug' && viyaJobDebugRefused(value)) ||
             (key === '_action' && value !== 'execute')
           )
         })
@@ -3730,11 +3767,14 @@ const routeRequest = async (
         inherited,
         inherited?.viyaGeneration
       )
+      const viyaDebugSent = viyaPost
+        ? (Object.entries(payload.body).find(
+            ([name]) => name.toLowerCase() === '_debug'
+          )?.[1] ?? query._debug)
+        : undefined
+      const viyaKeywords = viyaDebugKeywords(viyaDebugSent)
       const viyaWebDebug =
-        viyaPost &&
-        (Object.entries(payload.body).find(
-          ([name]) => name.toLowerCase() === '_debug'
-        )?.[1] ?? query._debug) === '131'
+        viyaDebugSent === '131' || viyaDebugWantsLog(viyaDebugSent)
       if (viyaWebDebug) {
         // Adapter 6.2.1 fetches the iframe without the original bearer token.
         // Never expose a bearer owner's result to a different implicit caller.
@@ -3758,7 +3798,12 @@ const routeRequest = async (
           execution,
           inherited,
           namedJob ? query._program : undefined,
-          viyaWebDebug
+          viyaWebDebug || viyaKeywords
+            ? {
+                page: viyaWebDebug,
+                ...(viyaKeywords ? { keywords: viyaDebugSent } : {})
+              }
+            : undefined
         )
       } finally {
         if (viyaWebDebug) viyaWebRunning--
