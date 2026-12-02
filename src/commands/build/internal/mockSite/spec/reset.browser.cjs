@@ -99,10 +99,8 @@ async function main() {
   process.logger = { info: () => {}, warn: (...args) => console.warn(...args) }
   let chrome, ws, server
   let stderr = ''
-  const events = []
   let barrierStarted = false
   let barrierResponse = null
-  const netRequests = []
   try {
     const { outputFolder: site } = await buildMockSite({
       appLoc: '/Public/app/corpus',
@@ -125,7 +123,6 @@ async function main() {
       await fsp.writeFile(workerPath, worker)
     }
     server = http.createServer((req, res) => {
-      netRequests.push(req.url)
       if (req.url === '/__reset_barrier') {
         barrierStarted = true
         barrierResponse = res
@@ -197,8 +194,6 @@ async function main() {
     await once(ws, 'open')
     let next = 0
     const pending = new Map()
-    const reqs = new Map()
-    const allRequests = []
     ws.onmessage = ({ data }) => {
       const m = JSON.parse(data)
       if (pending.has(m.id)) {
@@ -206,24 +201,6 @@ async function main() {
         pending.delete(m.id)
         m.error ? p.reject(Error(JSON.stringify(m.error))) : p.resolve(m.result)
         return
-      }
-      if (m.method === 'Network.requestWillBeSent') {
-        const request = {
-          url: m.params.request.url,
-          method: m.params.request.method
-        }
-        allRequests.push(request)
-        reqs.set(m.params.requestId, request)
-      }
-      if (m.method === 'Network.responseReceived') {
-        const r = reqs.get(m.params.requestId)
-        if (r)
-          events.push({
-            ...r,
-            status: m.params.response.status,
-            fromServiceWorker: m.params.response.fromServiceWorker,
-            headers: m.params.response.headers
-          })
       }
     }
     const send = (method, params = {}, sessionId) =>
@@ -251,7 +228,6 @@ async function main() {
     }
     await send('Page.enable', {}, sessionId)
     await send('Runtime.enable', {}, sessionId)
-    await send('Network.enable', {}, sessionId)
     await send('Page.navigate', { url: origin + '/' }, sessionId)
     let ready = false
     for (let i = 0; i < 400; i++) {
