@@ -29,7 +29,7 @@
     "test:browser:xhr": "node src/commands/build/internal/mockSite/spec/intercept.browser.cjs",
     "test:browser:fallback": "node src/commands/build/internal/mockSite/spec/fallback.browser.cjs",
     "test:browser:viya-corpus": "npm run build && node src/commands/build/internal/mockSite/spec/viya-corpus.browser.cjs",
-    "test:browser:reset": "node src/commands/build/internal/mockSite/spec/reset.browser.cjs"
+    "test:browser:reset": "npm run build && node src/commands/build/internal/mockSite/spec/reset.browser.cjs"
   },
   "testServerTypes": "sasjs",
   "bin": {
