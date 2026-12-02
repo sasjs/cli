@@ -65,7 +65,7 @@
     "chalk": "4.1.2",
     "dotenv": "18.0.10",
     "esbuild": "0.28.2",
-    "js-base64": "3.9.7",
+    "js-base64": "3.9.8",
     "jsdom": "31.0.1",
     "lodash.uniqby": "4.7.0",
     "node-graphviz": "0.1.1",
