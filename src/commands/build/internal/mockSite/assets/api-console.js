@@ -65,7 +65,8 @@
   const resetCount = () => {
     try {
       const stored = localStorage.getItem('sasjs-mock-reset' + suffix)
-      return /^[1-9][0-9]*$/.test(stored || '') ? Number(stored) : 0
+      // the test persist.js applies (`asResetCount`): the two must agree
+      return /^[1-9][0-9]{0,14}$/.test(stored || '') ? Number(stored) : 0
     } catch (e) {
       // a browser that refuses storage has had no reset to count
       return 0

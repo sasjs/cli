@@ -2486,6 +2486,21 @@ describe('browser-hosted build', () => {
     expect(registeredWith({ 'sasjs-mock-reset:/some/base/': '2' })).toMatch(
       /^\/some\/base\/sw\.js\?v=[0-9a-f]+&reset=2$/
     )
+    // what the page store does not take for a count is not one here either
+    for (const stored of [
+      '3.0',
+      ' 3',
+      '1e3',
+      '03',
+      '1234567890123456',
+      '99999999999999999999'
+    ])
+      expect(
+        registeredWith({ 'sasjs-mock-reset:/some/base/': stored })
+      ).toMatch(/^\/some\/base\/sw\.js\?v=[0-9a-f]+$/)
+    expect(
+      registeredWith({ 'sasjs-mock-reset:/some/base/': '123456789012345' })
+    ).toMatch(/^\/some\/base\/sw\.js\?v=[0-9a-f]+&reset=123456789012345$/)
     // the site at the root of the host, and another folder, count their own
     expect(
       registeredWith({

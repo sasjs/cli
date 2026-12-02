@@ -38,10 +38,21 @@
    */
   const RESET_KEY_PREFIX = 'sasjs-mock-reset'
   const RESET_KEY = RESET_KEY_PREFIX + suffix
+  /**
+   * What is a count: one to fifteen digits, no leading zero. Anything else is
+   * read as no reset at all.
+   *
+   * The same test is in `boot.js`, `api-console.js` and `fallback.js`, which
+   * read the same key to name the worker. They have to agree with this script,
+   * which names the database: a page whose two names differ ignores everything
+   * its own worker reports. Fifteen digits is what survives being read as a
+   * number, added to, and written back unchanged.
+   */
+  const asResetCount = (text) =>
+    /^[1-9][0-9]{0,14}$/.test(text || '') ? Number(text) : 0
   const readResetCount = () => {
     try {
-      const count = Number(localStorage.getItem(RESET_KEY))
-      return Number.isSafeInteger(count) && count > 0 ? count : 0
+      return asResetCount(localStorage.getItem(RESET_KEY))
     } catch (e) {
       return 0
     }
@@ -49,8 +60,7 @@
   /** The count a worker was registered under: `boot.js` puts it in its address. */
   const workerResetCount = (scriptURL) => {
     try {
-      const stated = new URL(scriptURL).searchParams.get('reset')
-      return /^[1-9][0-9]*$/.test(stated || '') ? Number(stated) : 0
+      return asResetCount(new URL(scriptURL).searchParams.get('reset'))
     } catch (e) {
       return 0
     }

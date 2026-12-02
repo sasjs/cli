@@ -545,6 +545,38 @@ describe('the API console', () => {
     }
   })
 
+  // what the page store does not take for a count, the console does not either
+  it.each([
+    ['3.0', /\/sw\.js\?v=1\.2\.3$/],
+    [' 3', /\/sw\.js\?v=1\.2\.3$/],
+    ['1e3', /\/sw\.js\?v=1\.2\.3$/],
+    ['1234567890123456', /\/sw\.js\?v=1\.2\.3$/],
+    ['99999999999999999999', /\/sw\.js\?v=1\.2\.3$/],
+    ['123456789012345', /\/sw\.js\?v=1\.2\.3&reset=123456789012345$/]
+  ])(
+    'reads a stored reset count of %j as the loader does',
+    async (stored, worker) => {
+      stubScripts()
+      const host = withServiceWorker()
+      localStorage.setItem('sasjs-mock-reset', stored)
+
+      try {
+        await loadConsole(() => {
+          document.head.innerHTML =
+            '<meta name="sasjs-mock-version" content="1.2.3" />'
+          ;(window as any).__sasjsMockPersistReady = Promise.resolve({
+            type: 'sasjs-seed-ack'
+          })
+        })
+
+        await settle(() => host.sw.register.mock.calls.length === 1)
+        expect(host.sw.register.mock.calls[0][0]).toMatch(worker)
+      } finally {
+        localStorage.removeItem('sasjs-mock-reset')
+      }
+    }
+  )
+
   it('registers the versioned worker, waits for control, and hands over the drive', async () => {
     const { requested } = stubScripts()
     const host = withServiceWorker()

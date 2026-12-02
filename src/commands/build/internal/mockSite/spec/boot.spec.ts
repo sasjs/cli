@@ -261,7 +261,22 @@ describe('mock boot', () => {
     [{ local: { 'sasjs-mock-reset:/demo/': '5' } }, '/sw.js?v=abc123'],
     [{ local: { 'sasjs-mock-reset': '0' } }, '/sw.js?v=abc123'],
     [{ local: { 'sasjs-mock-reset': '2x' } }, '/sw.js?v=abc123'],
-    [{ local: 'denied' }, '/sw.js?v=abc123']
+    [{ local: 'denied' }, '/sw.js?v=abc123'],
+    // what the page store does not take for a count, the loader does not
+    // either: the two name the database and the worker, and must agree
+    [{ local: { 'sasjs-mock-reset': '3.0' } }, '/sw.js?v=abc123'],
+    [{ local: { 'sasjs-mock-reset': ' 3' } }, '/sw.js?v=abc123'],
+    [{ local: { 'sasjs-mock-reset': '1e3' } }, '/sw.js?v=abc123'],
+    [{ local: { 'sasjs-mock-reset': '03' } }, '/sw.js?v=abc123'],
+    [{ local: { 'sasjs-mock-reset': '1234567890123456' } }, '/sw.js?v=abc123'],
+    [
+      { local: { 'sasjs-mock-reset': '99999999999999999999' } },
+      '/sw.js?v=abc123'
+    ],
+    [
+      { local: { 'sasjs-mock-reset': '123456789012345' } },
+      '/sw.js?v=abc123&reset=123456789012345'
+    ]
   ])(
     'registers the worker a reset left the site with %#',
     async (options, worker) => {
