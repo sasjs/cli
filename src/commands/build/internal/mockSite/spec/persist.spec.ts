@@ -1712,6 +1712,39 @@ describe('the page-side store', () => {
       expect(nested.opened).toEqual(['sasjs-mock-host:/demo/#5'])
     })
 
+    // The count is read in four places - here, the loader, the API console and
+    // the not-found page - and they must agree on what is one: this script
+    // names the database by it and the others name the worker, and a page
+    // whose two names differ ignores everything its own worker reports. A
+    // count is one to fifteen digits with no leading zero, which is also what
+    // survives being read as a number and written back.
+    it.each([
+      '3.0',
+      ' 3',
+      '3 ',
+      '1e3',
+      '03',
+      '0x3',
+      '-3',
+      '2x',
+      '0',
+      '',
+      '1234567890123456',
+      '99999999999999999999'
+    ])('does not take %j for a reset count', async (stored) => {
+      const page = loadPersist({ local: { 'sasjs-mock-reset': stored } })
+      await page.window.SASjsMock.readAll()
+      expect(page.opened).toEqual(['sasjs-mock-host'])
+    })
+
+    it('takes a count of up to fifteen digits', async () => {
+      const page = loadPersist({
+        local: { 'sasjs-mock-reset': '123456789012345' }
+      })
+      await page.window.SASjsMock.readAll()
+      expect(page.opened).toEqual(['sasjs-mock-host#123456789012345'])
+    })
+
     it('leaves the site as a fresh browser finds it, and loads it again', async () => {
       const page = loadPersist({
         seeded: { '/sasjs/drive/old.txt': 'old' },
