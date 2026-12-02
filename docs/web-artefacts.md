@@ -5,11 +5,11 @@ interchangeable. Two are deployed to a server; one is a local site that runs in 
 browser with no server at all. Each has its own setting, its own location, and
 its own way of being opened.
 
-| Setting | What it is | Where it is built | Where it goes |
-| --- | --- | --- | --- |
-| `streamWeb: true` | the frontend streamed through the SAS web tier | `<build>/web` and `<build>/<streamServiceName>.html` | `<appLoc>/web/...` and `<appLoc>/<streamServiceName>.html` |
-| `streamWeb: true` on `serverType: SASJS` | the compiled frontend published by the SASjs Server app stream | `<build>/publish` | `apps/<streamServiceName>`, opened at `/app/<id>/` |
-| `mockWeb: true` | a standalone site whose "backend" is a service worker in the browser | `sasjsresults/mock` by default | nowhere - it is served locally and never deployed |
+| Setting                                  | What it is                                                           | Where it is built                                    | Where it goes                                              |
+| ---------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------- |
+| `streamWeb: true`                        | the frontend streamed through the SAS web tier                       | `<build>/web` and `<build>/<streamServiceName>.html` | `<appLoc>/web/...` and `<appLoc>/<streamServiceName>.html` |
+| `streamWeb: true` on `serverType: SASJS` | the compiled frontend published by the SASjs Server app stream       | `<build>/publish`                                    | `apps/<streamServiceName>`, opened at `/app/<id>/`         |
+| `mockWeb: true`                          | a standalone site whose "backend" is a service worker in the browser | `sasjsresults/mock` by default                       | nowhere - it is served locally and never deployed          |
 
 `mockWeb` is not the server's frontend and is never published. A target may set
 both `streamWeb` and `mockWeb`: it then gets all three artefacts.
@@ -17,8 +17,9 @@ both `streamWeb` and `mockWeb`: it then gets all three artefacts.
 ## Streamed frontend (`streamWeb`)
 
 `compile` (and therefore `cbd`) copies the built app into `<build>/<streamWebFolder>`
+
 - `web` by default - and writes the entry page at the root of the build. After a
-deploy:
+  deploy:
 
 - the entry page is `<appLoc>/<streamServiceName>.html`, or a stored process at
   `<appLoc>/<streamServiceName>` on SAS 9;
@@ -105,6 +106,15 @@ The site is not a deployment artefact:
 - it is never included in `<name>.json`, `<name>.json.zip`, or a service pack;
 - it is never published as the server app;
 - `sasjs deploy` does not deploy it.
+
+JavaScript programs called through the mock web tiers and run APIs receive
+`_URL`, the route path without origin, query or static-site mount. Viya's web
+route reports `/SASJobExecution/` even when called without its trailing slash;
+`/StoredProgram`, `/SASStoredProcess/do`, and API routes retain their request
+spelling, including the `/api` alias. Request parameters named `_URL`, in any
+letter case, do not create bindings or override `_URL`; their values remain
+available in `_sasjs_fetch_context.params`. This applies to JavaScript execution,
+not recorded SAS sessions or the mock's separate JES jobs API.
 
 ### Viya adapter jobs in a browser mock
 
