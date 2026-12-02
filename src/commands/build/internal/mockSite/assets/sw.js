@@ -3767,6 +3767,11 @@ const routeRequest = async (
         inherited,
         inherited?.viyaGeneration
       )
+      // The static site's mount is not part of the emulated route. Viya reports
+      // its canonical web-tier URI with a slash even when called without one.
+      execution.requestPath = /^\/SASJobExecution$/i.test(path)
+        ? '/SASJobExecution/'
+        : withoutBase(url.pathname)
       const viyaDebugSent = viyaPost
         ? (Object.entries(payload.body).find(
             ([name]) => name.toLowerCase() === '_debug'

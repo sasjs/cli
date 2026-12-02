@@ -525,6 +525,161 @@ describe('service worker host', () => {
     expect(response.headers.get('x-sasjs-mock-max-upload-bytes')).toBe('12345')
   })
 
+  it.each([
+    ['/StoredProgram', '/StoredProgram'],
+    ['/SASJobExecution/', '/SASJobExecution/'],
+    ['/SASJobExecution', '/SASJobExecution/'],
+    ['/SASStoredProcess/do', '/SASStoredProcess/do'],
+    ['/SASjsApi/stp/execute', '/SASjsApi/stp/execute'],
+    ['/api/stp/execute', '/api/stp/execute']
+  ])(
+    'exposes the execution route %s as _URL, not the request parameter',
+    async (route, expected) => {
+      const worker = loadWorker('', { skipLint: true })
+      worker.runtime.load({
+        [drivePath('services/public/getdata.js')]:
+          '_webout = JSON.stringify({url: _URL});'
+      })
+      const target = `${route}?_program=${encodeURIComponent(`${appLoc}/services/public/getdata`)}`
+      for (const query of ['', '&_URL=spoofed']) {
+        const response = await worker.dispatch(target + query)
+        expect(response.status).toBe(200)
+        expect(JSON.parse(await response.text())).toEqual({ url: expected })
+      }
+    }
+  )
+
+  it.each(
+    ['/StoredProgram', '/api/stp/execute'].flatMap((route) =>
+      ['query', 'body'].flatMap((source) =>
+        ['_URL', '_url', '_Url'].map((name) => [route, source, name])
+      )
+    )
+  )(
+    'reserves all _URL spellings on %s from %s (%s)',
+    async (route, source, name) => {
+      const worker = loadWorker('', { skipLint: true })
+      const otherName =
+        route === '/StoredProgram' && source === 'query' ? 'other' : 'Require'
+      worker.runtime.load({
+        [drivePath('services/public/getdata.js')]:
+          `_webout = JSON.stringify({url: _URL, lower: typeof _url, mixed: typeof _Url, extra: _url_extra, other: ${otherName}, params: _sasjs_fetch_context.params});`
+      })
+      const target = `${route}?_program=${encodeURIComponent(`${appLoc}/services/public/getdata`)}`
+      const params = {
+        [name]: 'spoofed',
+        _url_extra: 'extra',
+        [otherName]: 'kept'
+      }
+      const response = await worker.dispatch(
+        source === 'query'
+          ? `${target}&${new URLSearchParams(params)}`
+          : target,
+        source === 'body' ? runRequest(params) : {}
+      )
+      expect(response.status).toBe(200)
+      const output = await response.json()
+      expect(output).toMatchObject({
+        url: route,
+        lower: 'undefined',
+        mixed: 'undefined',
+        extra: 'extra',
+        other: 'kept'
+      })
+      const paramName =
+        route === '/StoredProgram' && source === 'query'
+          ? name.toLowerCase()
+          : name
+      expect(output.params[paramName]).toBe('spoofed')
+    }
+  )
+
+  it('preserves the mounted API alias and ignores a body _URL', async () => {
+    const worker = loadWorker('/demo', { skipLint: true })
+    worker.runtime.load({
+      [drivePath('services/public/getdata.js')]:
+        '_webout = JSON.stringify({url: _URL});'
+    })
+    const response = await worker.dispatch(
+      `/demo/api/stp/execute?_program=${encodeURIComponent(`${appLoc}/services/public/getdata`)}`,
+      runRequest({ _URL: 'spoofed' })
+    )
+    expect(response.status).toBe(200)
+    expect(JSON.parse(await response.text())).toEqual({
+      url: '/api/stp/execute'
+    })
+  })
+
+  it.each([
+    ['/StoredProgram', '/StoredProgram'],
+    ['/SASJobExecution', '/SASJobExecution/']
+  ])(
+    'exposes mounted web-tier route %s without the site base',
+    async (route, expected) => {
+      const worker = loadWorker('/demo', { skipLint: true })
+      worker.runtime.load({
+        [drivePath('services/public/getdata.js')]:
+          '_webout = JSON.stringify({url: _URL});'
+      })
+      const response = await worker.dispatch(
+        `/demo${route}?_program=${encodeURIComponent(`${appLoc}/services/public/getdata`)}&_URL=spoofed`
+      )
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ url: expected })
+    }
+  )
+
+  it.each(['/SASjsApi/stp/trigger', '/api/stp/trigger'])(
+    'exposes the triggering route %s in the session output',
+    async (route) => {
+      const worker = loadWorker('/demo', { skipLint: true })
+      worker.runtime.load({
+        [drivePath('services/public/getdata.js')]:
+          '_webout = JSON.stringify({url: _URL});'
+      })
+      const triggered = await worker.dispatch(
+        `/demo${route}?_program=${encodeURIComponent(`${appLoc}/services/public/getdata`)}&_URL=spoofed`,
+        runRequest({ params: {} })
+      )
+      expect(triggered.status).toBe(200)
+      const { sessionId } = await triggered.json()
+      expect(sessionId).toBeTruthy()
+      const output = await worker.dispatch(
+        `/demo/SASjsApi/session/${sessionId}/output`
+      )
+      expect(output.status).toBe(200)
+      expect(await output.json()).toEqual({ url: route })
+    }
+  )
+
+  it('gives a nested call its own route rather than its parent route', async () => {
+    const worker = loadWorker('', { skipLint: true })
+    worker.runtime.load({
+      [drivePath('services/public/parent.js')]:
+        `const child = await fetch(_SASJS_APISERVERURL + '/api/stp/execute?_program=' + encodeURIComponent('${appLoc}/services/public/child')); _webout = JSON.stringify({parent: _URL, child: await child.json()});`,
+      [drivePath('services/public/child.js')]:
+        '_webout = JSON.stringify({url: _URL});'
+    })
+    const response = await worker.dispatch(
+      `/StoredProgram?_program=${encodeURIComponent(`${appLoc}/services/public/parent`)}`
+    )
+    expect(response.status).toBe(200)
+    expect(JSON.parse(await response.text())).toEqual({
+      parent: '/StoredProgram',
+      child: { url: '/api/stp/execute' }
+    })
+  })
+
+  it('passes the code execution API alias to the executed JavaScript', async () => {
+    const worker = loadWorker('', { skipLint: true })
+    const response = await worker.dispatch(
+      '/api/code/execute',
+      runRequest({ code: 'console.log("URL=" + _URL);', runTime: 'js' })
+    )
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('URL=/api/code/execute')
+  })
+
   it('SAS9 runs an existing JS service under the site base', async () => {
     const worker = loadWorker('/demo', { skipLint: true })
     worker.runtime.load({
