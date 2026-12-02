@@ -212,11 +212,16 @@
 
   /* A reset gives the worker a new address: the count persist.js keeps is part
    * of it, exactly as in host/boot.js, because two addresses for one scope
-   * replace each other. */
+   * replace each other.
+   *
+   * The build writes the site's folder in place of the placeholder below: ''
+   * for a site at the root of its host, '/demo' for one in a folder. The key is
+   * the one persist.js builds from its mount ('/' or '/demo/'). */
+  var siteBase = '__BASE__'
   var resets = ''
   try {
     var counted = localStorage.getItem(
-      'sasjs-mock-reset' + ('__BASE__' ? ':__BASE__/' : '')
+      'sasjs-mock-reset' + (siteBase ? ':' + siteBase + '/' : '')
     )
     if (/^[1-9][0-9]*$/.test(counted || '')) resets = '&reset=' + counted
   } catch (e) {

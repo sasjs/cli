@@ -2441,6 +2441,58 @@ describe('browser-hosted build', () => {
       /register\('\/some\/base\/sw\.js\?v=[0-9a-f]+'/
     )
     expect(fallbackScript).toContain('href="/some/base/"')
+
+    // After a reset the worker has a new address, named for the count the page
+    // store keeps under this site's own key. The published script is run here,
+    // against that key and against the keys of the sites beside it.
+    const registeredWith = (stored: Record<string, string>) => {
+      const register = jest.fn(
+        (_url: string, _options: unknown) => new Promise(() => {})
+      )
+      const storage = (held: Record<string, string>) => ({
+        getItem: (key: string) => (key in held ? held[key] : null),
+        setItem: (key: string, value: string) => void (held[key] = value),
+        removeItem: (key: string) => void delete held[key]
+      })
+      const window = { name: '' }
+      require('vm').runInNewContext(fallbackScript, {
+        URL,
+        window,
+        location: {
+          href: 'https://host.test/some/base/api/deep',
+          replace() {}
+        },
+        document: {
+          cookie: '',
+          title: '',
+          getElementById: () => ({})
+        },
+        history: { replaceState() {} },
+        navigator: {
+          serviceWorker: {
+            register,
+            controller: null,
+            ready: new Promise(() => {})
+          }
+        },
+        localStorage: storage(stored),
+        sessionStorage: storage({}),
+        setTimeout,
+        clearTimeout
+      })
+      expect(register).toHaveBeenCalledTimes(1)
+      return register.mock.calls[0][0]
+    }
+    expect(registeredWith({ 'sasjs-mock-reset:/some/base/': '2' })).toMatch(
+      /^\/some\/base\/sw\.js\?v=[0-9a-f]+&reset=2$/
+    )
+    // the site at the root of the host, and another folder, count their own
+    expect(
+      registeredWith({
+        'sasjs-mock-reset': '5',
+        'sasjs-mock-reset:/other/': '7'
+      })
+    ).toMatch(/^\/some\/base\/sw\.js\?v=[0-9a-f]+$/)
   })
 
   it('publishes the not-found page when the target does not stream web at all', async () => {
