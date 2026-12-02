@@ -1845,10 +1845,18 @@ describe('the page-side store', () => {
       page.stored.set('sasjs-mock-reset:/other/', '9')
       page.fire('storage', { key: 'sasjs-mock-reset:/other/' })
       expect(page.window.location.reload).not.toHaveBeenCalled()
+      // and neither touches what this tab keeps for its session
+      expect(page.session.get('app-session')).toBe('kept until reset')
 
       page.stored.set('sasjs-mock-reset', '4')
+      page.actions.length = 0
       page.fire('storage', { key: 'sasjs-mock-reset' })
       expect(page.window.location.reload).toHaveBeenCalledTimes(1)
+      // Session storage is each tab's own and outlives a reload, so the tab
+      // that reset the site cannot empty this one's: it is emptied here, before
+      // the page loads again.
+      expect(page.session.size).toBe(0)
+      expect(page.actions).toEqual(['session.clear', 'reload'])
     })
 
     it('drops the databases of earlier resets when the site boots', async () => {

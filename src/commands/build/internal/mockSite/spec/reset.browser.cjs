@@ -379,7 +379,10 @@ async function main() {
         await sleep(25)
       }
       assert.equal((await siteHolds(drive + 'mine.txt')).stored, true)
-      await second('window.__beforeReset=true')
+      // session storage is each tab's own, so the other tab has its own to lose
+      await second(
+        "(()=>{sessionStorage.setItem('app-session','other tab');window.__beforeReset=true})()"
+      )
 
       // the page's own reset: it loads the page again, here and in the other tab
       await ev(`(()=>{window.SASjsMock.reset();return true})()`)
@@ -427,9 +430,9 @@ async function main() {
       // the other tab is on the new site too, under the new worker
       assert.deepEqual(
         await second(
-          `(async()=>({old:Object.hasOwn((await window.SASjsMock.snapshot()).files,${JSON.stringify(drive + 'mine.txt')}),worker:new URL(navigator.serviceWorker.controller.scriptURL).searchParams.get('reset')}))()`
+          `(async()=>({old:Object.hasOwn((await window.SASjsMock.snapshot()).files,${JSON.stringify(drive + 'mine.txt')}),worker:new URL(navigator.serviceWorker.controller.scriptURL).searchParams.get('reset'),session:Object.keys(sessionStorage).sort()}))()`
         ),
-        { old: false, worker: '1' }
+        { old: false, worker: '1', session: [] }
       )
       // and the old database is gone once nothing has it open
       let databases

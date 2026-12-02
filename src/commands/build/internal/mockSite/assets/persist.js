@@ -711,11 +711,19 @@
   /**
    * Another tab reset the site: this one is still showing the old one, through
    * the old worker, and is loaded again so that it shows the new.
+   *
+   * Session storage is each tab's own and outlives a reload, so the tab that
+   * reset the site cannot empty this one's. It is emptied here, first.
    */
   if (typeof window.addEventListener === 'function')
     window.addEventListener('storage', (event) => {
       if (!event || event.key !== RESET_KEY) return
       if (readResetCount() === RESET_COUNT) return
+      try {
+        sessionStorage.clear()
+      } catch (e) {
+        /* nothing to clear in a browser that refuses it */
+      }
       try {
         window.location.reload()
       } catch (e) {
