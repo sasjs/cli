@@ -35,13 +35,38 @@ const listFiles = (folderPath: string): string[] =>
     return entry.isDirectory() ? listFiles(entryPath) : [entryPath]
   })
 
+// Setup replaces the constants object and cleanup clears it. Check isolation
+// from outside that fixture, then restore whatever state the suite inherited.
+let previousConstants: typeof process.sasjsConstants
+let sentinelConstants: typeof process.sasjsConstants
+
+beforeEach(() => {
+  previousConstants = process.sasjsConstants
+  sentinelConstants = {
+    ...previousConstants,
+    macroCoreIsFallback: false
+  }
+  process.sasjsConstants = sentinelConstants
+})
+
+afterEach(() => {
+  try {
+    expect(process.sasjsConstants).toBe(sentinelConstants)
+    expect(process.sasjsConstants.macroCoreIsFallback).toBe(false)
+  } finally {
+    process.sasjsConstants = previousConstants
+  }
+})
+
 describe('sasjs cbd with server type SASJS', () => {
   let target: Target
   let appName: string
   let previousLogger: typeof process.logger
+  let previousConstants: typeof process.sasjsConstants
 
   beforeEach(async () => {
     previousLogger = process.logger
+    previousConstants = process.sasjsConstants
     appName = `cli-tests-cbd-sasjs-server-${generateUniqueTimestamp()}`
 
     await createTestMinimalApp(__dirname, appName)
@@ -49,10 +74,13 @@ describe('sasjs cbd with server type SASJS', () => {
   })
 
   afterEach(async () => {
-    await removeTestApp(__dirname, appName)
-    process.logger = previousLogger
-
-    jest.resetAllMocks()
+    try {
+      await removeTestApp(__dirname, appName)
+    } finally {
+      process.sasjsConstants = previousConstants
+      process.logger = previousLogger
+      jest.resetAllMocks()
+    }
   })
 
   it('warns when build is invoked without a preceding compile', async () => {
