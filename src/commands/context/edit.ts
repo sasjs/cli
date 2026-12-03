@@ -20,11 +20,19 @@ export async function edit(
 
   const editedContext = await sasjs
     .editComputeContext(name, config, accessToken)
-    .catch((err) => {
-      process.logger?.error('Error editing context: ', err)
-      throw err
+    .catch(() => {
+      process.logger?.error(
+        'Error editing context. Check server permissions and connectivity.'
+      )
+      throw new Error('Error editing context.')
     })
 
+  if (!editedContext) {
+    process.logger?.error(
+      'Error editing context. Check server permissions and connectivity.'
+    )
+    throw new Error('Error editing context.')
+  }
   if (editedContext) {
     const editedContextName = editedContext.result.name || ''
 

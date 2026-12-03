@@ -13,11 +13,19 @@ export async function deleteContext(
 ) {
   const deletedContext = await sasjs
     .deleteComputeContext(contextName, accessToken)
-    .catch((err) => {
-      process.logger?.error(`Error deleting context '${contextName}': `, err)
-      throw err
+    .catch(() => {
+      process.logger?.error(
+        'Error deleting context. Check server permissions and connectivity.'
+      )
+      throw new Error('Error deleting context.')
     })
 
+  if (!deletedContext) {
+    process.logger?.error(
+      'Error deleting context. Check server permissions and connectivity.'
+    )
+    throw new Error('Error deleting context.')
+  }
   if (deletedContext) {
     process.logger?.success(`Context '${contextName}' has been deleted!`)
   }

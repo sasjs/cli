@@ -41,6 +41,24 @@ describe('AuthCommand', () => {
     jest.spyOn(process.logger, 'error')
   })
 
+  it('rejects --grant-type for login rather than silently using a password identity', async () => {
+    const login = jest.spyOn(authLoginModule, 'authLogin').mockResolvedValue()
+    const command = new AuthCommand([
+      ...defaultArgs,
+      'auth',
+      'login',
+      '-t',
+      'test',
+      '--grant-type',
+      'client_credentials'
+    ])
+    expect(await command.execute()).toBe(ReturnCode.InternalError)
+    expect(login).not.toHaveBeenCalled()
+    expect(process.logger.error).toHaveBeenCalledWith(
+      expect.stringMatching(/grant-type/i)
+    )
+  })
+
   it('should parse a sasjs auth login command', () => {
     const args = [...defaultArgs, 'auth', 'login', '-t', 'test']
 

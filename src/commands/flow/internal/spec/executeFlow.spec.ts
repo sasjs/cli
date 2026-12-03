@@ -68,7 +68,10 @@ describe('executeFlow', () => {
       sasjs,
       pollOptions,
       target,
-      {} as any as AuthConfig,
+      {
+        access_token: 'opaque-user-token',
+        refresh_token: 'opaque-refresh-token'
+      } as any as AuthConfig,
       ''
     )
 
@@ -117,7 +120,10 @@ describe('executeFlow', () => {
       sasjs,
       pollOptions,
       target,
-      {} as any as AuthConfig,
+      {
+        access_token: 'opaque-user-token',
+        refresh_token: 'opaque-refresh-token'
+      } as any as AuthConfig,
       ''
     )
 
@@ -165,7 +171,10 @@ describe('executeFlow', () => {
       sasjs,
       pollOptions,
       target,
-      {} as any as AuthConfig,
+      {
+        access_token: 'opaque-user-token',
+        refresh_token: 'opaque-refresh-token'
+      } as any as AuthConfig,
       'fake/csv/path'
     )
 
@@ -185,6 +194,231 @@ describe('executeFlow', () => {
       ''
     ]
     validateSaveToCsv([csvDataFailed])
+  })
+
+  it('fails a requested log check when log retrieval rejects', async () => {
+    logcheckModule.setLogCheckMode('on')
+    const flow = { name: 'checkedFlow', jobs: [{ location: 'job' }] }
+    jest
+      .spyOn(sasjs, 'startComputeJob')
+      .mockResolvedValue({ job: { state: 'completed', links: [] } } as any)
+    jest
+      .spyOn(saveLogModule, 'saveLog')
+      .mockRejectedValue(new Error('log unavailable'))
+    try {
+      await expect(
+        executeFlow(
+          flow as any,
+          sasjs,
+          pollOptions,
+          target,
+          {
+            access_token: 'opaque-user-token',
+            refresh_token: 'opaque-refresh-token'
+          } as AuthConfig,
+          ''
+        )
+      ).rejects.toMatchObject({ logCheckFailure: true })
+    } finally {
+      logcheckModule.setLogCheckMode('auto')
+    }
+  })
+
+  it('fails a requested check when a completed job returns no log link', async () => {
+    logcheckModule.setLogCheckMode('on')
+    const flow = { name: 'checkedFlow', jobs: [{ location: 'job' }] }
+    jest
+      .spyOn(sasjs, 'startComputeJob')
+      .mockResolvedValue({ job: { state: 'completed', links: [] } } as any)
+    jest
+      .spyOn(saveLogModule, 'saveLog')
+      .mockResolvedValue({ fileName: null, logText: '' })
+    try {
+      await expect(
+        executeFlow(
+          flow as any,
+          sasjs,
+          pollOptions,
+          target,
+          {
+            access_token: 'opaque-user-token',
+            refresh_token: 'opaque-refresh-token'
+          } as AuthConfig,
+          ''
+        )
+      ).rejects.toMatchObject({ logCheckFailure: true })
+    } finally {
+      logcheckModule.setLogCheckMode('auto')
+    }
+  })
+
+  it('preserves success without a log when checks are off', async () => {
+    logcheckModule.setLogCheckMode('off')
+    const flow = { name: 'checkedFlow', jobs: [{ location: 'job' }] }
+    jest
+      .spyOn(sasjs, 'startComputeJob')
+      .mockResolvedValue({ job: { state: 'completed', links: [] } } as any)
+    jest
+      .spyOn(saveLogModule, 'saveLog')
+      .mockResolvedValue({ fileName: null, logText: '' })
+    try {
+      const result = await executeFlow(
+        flow as any,
+        sasjs,
+        pollOptions,
+        target,
+        {
+          access_token: 'opaque-user-token',
+          refresh_token: 'opaque-refresh-token'
+        } as AuthConfig,
+        ''
+      )
+      expect(result.jobStatus).toBe(true)
+    } finally {
+      logcheckModule.setLogCheckMode('auto')
+    }
+  })
+
+  it('fails a requested check when a failed job has no retrievable log', async () => {
+    logcheckModule.setLogCheckMode('on')
+    const flow = { name: 'checkedFlow', jobs: [{ location: 'job' }] }
+    jest
+      .spyOn(sasjs, 'startComputeJob')
+      .mockRejectedValue(new Error('job failed'))
+    jest
+      .spyOn(saveLogModule, 'saveLog')
+      .mockResolvedValue({ fileName: null, logText: '' })
+    try {
+      await expect(
+        executeFlow(
+          flow as any,
+          sasjs,
+          pollOptions,
+          target,
+          {
+            access_token: 'opaque-user-token',
+            refresh_token: 'opaque-refresh-token'
+          } as AuthConfig,
+          ''
+        )
+      ).rejects.toMatchObject({ logCheckFailure: true })
+    } finally {
+      logcheckModule.setLogCheckMode('auto')
+    }
+  })
+
+  it('waits for parallel jobs to save their reports before propagating a log check failure', async () => {
+    const flow = {
+      name: 'parallel',
+      jobs: [{ location: 'bad' }, { location: 'slow' }]
+    }
+    let releaseSlow!: (value: any) => void
+    const slowJob = new Promise<any>((resolve) => {
+      releaseSlow = resolve
+    })
+    let checkReached!: () => void
+    const checked = new Promise<void>((resolve) => {
+      checkReached = resolve
+    })
+    const failure = new Error('SAS log check failed')
+    jest
+      .spyOn(sasjs, 'startComputeJob')
+      .mockImplementation((location: string) =>
+        location.endsWith('/bad')
+          ? Promise.resolve({ job: { state: 'completed', links: [] } } as any)
+          : slowJob
+      )
+    jest
+      .spyOn(saveLogModule, 'saveLog')
+      .mockImplementation(async (_links, _flow, location) => ({
+        fileName: location.endsWith('/bad') ? 'bad.log' : 'slow.log',
+        logText: location.endsWith('/bad') ? 'bad' : 'clean'
+      }))
+    const checkSpy = jest
+      .spyOn(logcheckModule, 'checkLog')
+      .mockImplementation(async (text) => {
+        if (text === 'bad') {
+          checkReached()
+          throw failure
+        }
+      })
+    let settled = false
+    const run = executeFlow(
+      flow as any,
+      sasjs,
+      pollOptions,
+      target,
+      {
+        access_token: 'opaque-user-token',
+        refresh_token: 'opaque-refresh-token'
+      } as AuthConfig,
+      ''
+    )
+    const outcome = run.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      }
+    )
+    try {
+      await checked
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(settled).toBe(false)
+    } finally {
+      releaseSlow({ job: { state: 'completed', links: [] } })
+      await outcome
+      checkSpy.mockRestore()
+    }
+    await expect(run).rejects.toBe(failure)
+    expect(saveToCsvModule.saveToCsv).toHaveBeenCalledWith(
+      '',
+      expect.arrayContaining([
+        '/test/slow',
+        `${pollOptions.logFolderPath}/slow.log`
+      ]),
+      expect.anything(),
+      'id'
+    )
+  })
+
+  it('reports every parallel failure before propagating the first one', async () => {
+    const flow = {
+      name: 'parallel',
+      jobs: [{ location: 'one' }, { location: 'two' }]
+    }
+    jest
+      .spyOn(sasjs, 'startComputeJob')
+      .mockResolvedValue({ job: { state: 'completed', links: [] } } as any)
+    jest
+      .spyOn(saveLogModule, 'saveLog')
+      .mockImplementation(async (_links, _flow, location) => ({
+        fileName: 'job.log',
+        logText: location
+      }))
+    jest.spyOn(logcheckModule, 'checkLog').mockImplementation(async (text) => {
+      throw new logcheckModule.LogCheckFailure(`failed ${text}`)
+    })
+    const errors = jest.spyOn(process.logger, 'error')
+    await expect(
+      executeFlow(
+        flow as any,
+        sasjs,
+        pollOptions,
+        target,
+        {
+          access_token: 'opaque-user-token',
+          refresh_token: 'opaque-refresh-token'
+        } as AuthConfig,
+        ''
+      )
+    ).rejects.toMatchObject({
+      logCheckFailure: true,
+      message: 'failed /test/one'
+    })
+    expect(errors).toHaveBeenCalledWith('', 'failed /test/one')
+    expect(errors).toHaveBeenCalledWith('', 'failed /test/two')
   })
 
   it('writes the report and the log before a failing check stops the flow', async () => {
@@ -221,7 +455,10 @@ describe('executeFlow', () => {
         sasjs,
         pollOptions,
         target,
-        {} as any as AuthConfig,
+        {
+          access_token: 'opaque-user-token',
+          refresh_token: 'opaque-refresh-token'
+        } as any as AuthConfig,
         ''
       )
     ).rejects.toThrow('SAS log check failed')

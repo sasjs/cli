@@ -170,7 +170,11 @@ export async function execute(
     }
 
     for (const flowName in flows) {
-      await preExecuteFlow(flowName)
+      try {
+        await preExecuteFlow(flowName)
+      } catch (error) {
+        return reject(error)
+      }
     }
   })
 }

@@ -260,6 +260,45 @@ describe('executeJobViya', () => {
     )
   })
 
+  it.each(['fetch failure', 'missing link'])(
+    'exits nonzero when a completed waited job has a %s',
+    async (scenario) => {
+      jest.spyOn(logcheckModule, 'logCheckWantsVerdict').mockResolvedValue(true)
+      jest.spyOn(sasjs, 'startComputeJob').mockResolvedValue({
+        job: {
+          state: 'completed',
+          links:
+            scenario === 'missing link'
+              ? []
+              : [{ rel: 'log', method: 'GET', href: '/log' }],
+          logStatistics: { lineCount: 5 }
+        }
+      } as any)
+      jest
+        .spyOn(fetchLogFileContentModule, 'fetchLogFileContent')
+        .mockRejectedValue(new Error('unavailable'))
+      const exit = jest.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`exit ${code}`)
+      })
+      await expect(
+        executeJobViya(
+          sasjs,
+          mockAuthConfig,
+          'test/job',
+          target,
+          true,
+          false,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          false
+        )
+      ).rejects.toThrow('exit 2')
+      expect(exit).toHaveBeenCalledWith(2)
+    }
+  )
+
   it('fails a verdict asked for from a job that carries no log link', async () => {
     jest.spyOn(logcheckModule, 'logCheckWantsVerdict').mockResolvedValue(true)
 

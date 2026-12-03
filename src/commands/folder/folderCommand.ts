@@ -3,6 +3,7 @@ import { AuthConfig, ServerType, Target } from '@sasjs/utils'
 import { CommandExample, ReturnCode } from '../../types/command'
 import { TargetCommand } from '../../types/command/targetCommand'
 import { getAuthConfig, getSASjs } from '../../utils'
+import { enableClientTokenProvider } from '../shared/clientTokenProvider'
 import { prefixAppLoc } from '../../utils/prefixAppLoc'
 import { create } from './create'
 import { deleteFolder } from './delete'
@@ -76,15 +77,23 @@ export class FolderCommand extends TargetCommand {
 
     const sasjs = getSASjs(target)
 
-    const authConfig = await getAuthConfig(target).catch((err) => {
+    const authConfig = await getAuthConfig(target).catch(() => {
       process.logger?.error(
-        'Unable to execute folder command. Error fetching auth config: ',
-        err
+        'Unable to execute folder command. Error fetching auth config.'
       )
       return null
     })
 
     if (!authConfig) {
+      return ReturnCode.InternalError
+    }
+
+    try {
+      enableClientTokenProvider(sasjs, target, authConfig)
+    } catch {
+      process.logger?.error(
+        'Unable to initialize folder authentication. Check adapter support.'
+      )
       return ReturnCode.InternalError
     }
 
@@ -116,8 +125,7 @@ export class FolderCommand extends TargetCommand {
       .then(() => {
         return ReturnCode.Success
       })
-      .catch((err) => {
-        process.logger?.error('Error creating folder: ', err)
+      .catch(() => {
         return ReturnCode.InternalError
       })
 
@@ -163,8 +171,10 @@ export class FolderCommand extends TargetCommand {
       .then(() => {
         return ReturnCode.Success
       })
-      .catch((err) => {
-        process.logger?.error('Error listing folder: ', err)
+      .catch(() => {
+        process.logger?.error(
+          'Folder listing failed. Check server permissions and connectivity.'
+        )
         return ReturnCode.InternalError
       })
 
@@ -192,6 +202,8 @@ export class FolderCommand extends TargetCommand {
     if (!authConfig) {
       return ReturnCode.InternalError
     }
+
+    enableClientTokenProvider(sasjs, target, authConfig)
 
     const sourceFolderPath = prefixAppLoc(
       target.appLoc,

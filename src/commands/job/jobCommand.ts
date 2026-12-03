@@ -318,7 +318,9 @@ export class JobCommand extends TargetCommand {
       source,
       streamLog
     )
-      .then(() => ReturnCode.Success)
+      .then((result) =>
+        result === false ? ReturnCode.InternalError : ReturnCode.Success
+      )
       .catch((err) => {
         // handle job execution failure
         if (isLogCheckFailure(err)) return ReturnCode.LogCheckError

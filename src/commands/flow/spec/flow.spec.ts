@@ -139,6 +139,15 @@ describe('sasjs flow', () => {
       )
     })
 
+    it('propagates a log-check failure from a flow job', async () => {
+      setupMocks({
+        flow1: { jobs: [{ location: 'somejob' }], predecessors: [] }
+      })
+      const failure = new Error('log check failed')
+      jest.spyOn(executeFlowModule, 'executeFlow').mockRejectedValue(failure)
+      await expect(executeFlowWrapper()).rejects.toBe(failure)
+    }, 1500)
+
     it('rejects with a flow error a caller can recognise', async () => {
       const flows = {
         flow1: { jobs: [{ location: 'badJob' }], predecessors: [] }

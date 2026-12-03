@@ -1,7 +1,7 @@
 import { TargetScope } from '../../types'
 import { CommandExample, ReturnCode } from '../../types/command'
 import { TargetCommand } from '../../types/command/targetCommand'
-import { addCredential } from '../add/addCredential'
+import { addCredential, ViyaGrant } from '../add/addCredential'
 import { authLogin } from './login'
 
 enum AuthSubCommand {
@@ -54,6 +54,12 @@ const examples: CommandExample[] = [
 export class AuthCommand extends TargetCommand {
   constructor(args: string[]) {
     const parseOptions: { [key: string]: Object } = {
+      grantType: {
+        type: 'string',
+        choices: ['authorization_code', 'client_credentials'],
+        description:
+          'Viya OAuth grant type; client credentials acts as the client identity.'
+      },
       insecure: {
         type: 'boolean',
         alias: 'i',
@@ -82,6 +88,10 @@ export class AuthCommand extends TargetCommand {
     return !!this.parsed.passwordStdin
   }
 
+  public get grantType(): ViyaGrant | undefined {
+    return this.parsed.grantType as ViyaGrant | undefined
+  }
+
   public async execute() {
     return this.subCommand === AuthSubCommand.Login
       ? await this.executeLogin()
@@ -89,6 +99,12 @@ export class AuthCommand extends TargetCommand {
   }
 
   public async executeLogin() {
+    if (this.grantType) {
+      process.logger?.error(
+        '--grant-type is not supported by auth login; use sasjs auth or sasjs add cred.'
+      )
+      return ReturnCode.InternalError
+    }
     const { target } = await this.getTargetInfo()
 
     try {
@@ -105,7 +121,9 @@ export class AuthCommand extends TargetCommand {
     const scope = isLocal ? TargetScope.Local : TargetScope.Global
 
     try {
-      await addCredential(target, this.insecure, scope)
+      if (this.grantType)
+        await addCredential(target, this.insecure, scope, this.grantType)
+      else await addCredential(target, this.insecure, scope)
       process.logger?.success('Credentials successfully added!')
       return ReturnCode.Success
     } catch (err: any) {

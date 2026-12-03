@@ -17,8 +17,8 @@ export const list = async (
 
   const folderList = await sasjs
     .listFolder(sourceFolder, accessToken, 10000)
-    .catch((err: any) => {
-      throw err
+    .catch(() => {
+      throw new Error('Folder listing failed.')
     })
 
   if (folderList) {

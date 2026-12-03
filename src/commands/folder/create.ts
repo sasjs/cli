@@ -1,5 +1,5 @@
 import SASjs from '@sasjs/adapter/node'
-import { displayError, displaySuccess } from '../../utils/displayResult'
+import { displaySuccess } from '../../utils/displayResult'
 
 /**
  * Creates folder.
@@ -28,25 +28,27 @@ export const create = async (
       isForced
     )
     .catch((err) => {
-      displayError(
-        err,
-        `An error has occurred when creating the folder ${folder}`
+      process.logger?.error(
+        'Folder creation failed. Check server permissions and connectivity.'
       )
-
-      if (err.status && err.status === 409) {
+      if (err?.status === 409 || err?.response?.status === 409) {
         process.logger?.error(
           `Consider using '-f' or '--force' flag, eg 'sasjs folder create /Public/folderToCreate -f'.\nWARNING: When using force, any existing content and subfolders of the target folder will be deleted.`
         )
       }
+      // Never propagate an adapter/server error with potentially sensitive data.
+      throw new Error('Folder creation failed.')
     })
 
-  if (createdFolder) {
-    displaySuccess(
-      `Folder '${
-        parentFolderPath + '/' + folder
-      }' has been successfully created.`
+  if (!createdFolder) {
+    process.logger?.error(
+      'Folder creation failed. Check server permissions and connectivity.'
     )
+    throw new Error('Folder creation failed.')
   }
+  displaySuccess(
+    `Folder '${parentFolderPath + '/' + folder}' has been successfully created.`
+  )
 }
 
 const sanitize = (path: string) => path.replace(/[^0-9a-zA-Z_\-. ]/g, '_')

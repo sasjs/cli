@@ -1,6 +1,7 @@
 import { displayError, displaySuccess } from '../../../../utils/displayResult'
 import { isJsonFile } from '../../../../utils/file'
 import { fetchLogFileContent } from '../../../shared/fetchLogFileContent'
+import { freshJobLogToken } from '../../../shared/freshJobLogToken'
 import {
   checkLog,
   isLogCheckFailure,
@@ -130,7 +131,7 @@ export async function executeJobViya(
           // retrieve log if there is a link
           const logData = await fetchLogFileContent(
             sasjs,
-            authConfig.access_token,
+            await freshJobLogToken(sasjs, target, authConfig),
             err.logUrl,
             100000
           )
@@ -255,7 +256,7 @@ export async function executeJobViya(
 
           const logData = await fetchLogFileContent(
             sasjs,
-            authConfig.access_token,
+            await freshJobLogToken(sasjs, target, authConfig),
             logUrl,
             logCount
           )
@@ -289,6 +290,10 @@ export async function executeJobViya(
         )
       }
     }
+
+    // A retrieval or output failure must not be masked by a successful job state.
+    if (waitForJob && result === false)
+      terminateProcess(ReturnCode.InternalError)
 
     // wait for job state and return status(0,1,2) based on it
     if (waitForJob && submittedJob.state) {

@@ -5,9 +5,16 @@ import {
   getUrl
 } from '@sasjs/utils/input'
 import { Target, TargetJson, ServerType } from '@sasjs/utils/types'
-import { encodeToBase64 } from '@sasjs/utils'
-import path from 'path'
+import { encodeToBase64, readFile } from '@sasjs/utils'
 import dotenv from 'dotenv'
+import path from 'path'
+import { readFileSync } from 'fs'
+import {
+  explicitEnv,
+  loadDotenv,
+  projectEnv
+} from '../../../utils/envProvenance'
+import prompts from 'prompts'
 import { TargetScope } from '../../../types/targetScope'
 import { CommonFields } from '../../../types/commonFields'
 import {
@@ -252,11 +259,17 @@ export async function getComputeContexts(
   const sasjs = getSASjs(targetWithInsecureHttps(target, insecure))
 
   if (scope === TargetScope.Local) {
-    dotenv.config({
-      path: path.join(process.projectDir, `.env.${target.name}`)
-    })
-
-    return sasjs.getComputeContexts(process.env.ACCESS_TOKEN as string)
+    // addCredential just wrote this target's identity. Never let an unrelated
+    // process token override it or serve as a fallback if the file is missing.
+    const content = await readFile(
+      path.join(process.projectDir, `.env.${target.name}`)
+    ).catch(() => '')
+    const token = content ? dotenv.parse(content).ACCESS_TOKEN : undefined
+    if (!token)
+      throw new Error(
+        `No access token available for target ${target.name}. Please authenticate again.`
+      )
+    return sasjs.getComputeContexts(token)
   }
 
   if (!target.authConfig || !target.authConfig.access_token) {
@@ -283,19 +296,78 @@ async function getAndValidateAppLoc(
   return appLoc
 }
 
-export const getCredentialsInputForViya = async (targetName: string) => {
-  const defaultValues = getDefaultValues(targetName)
+export const getCredentialsInputForViya = async (
+  target: Target | string,
+  scope?: TargetScope
+) => {
+  const configured =
+    typeof target !== 'string' && scope === TargetScope.Global
+      ? target.authConfig
+      : undefined
+  const pair = (client?: string, secret?: string) => ({
+    client: client && client !== 'null' && client !== 'undefined' ? client : '',
+    secret: secret && secret !== 'null' && secret !== 'undefined' ? secret : ''
+  })
+  const explicitClient = explicitEnv('CLIENT')
+  const explicitSecret = explicitEnv('SECRET')
+  const projectClient = projectEnv('CLIENT')
+  const projectSecret = projectEnv('SECRET')
+  let defaultValues: { client: string; secret: string }
+  if (explicitClient !== undefined || explicitSecret !== undefined) {
+    defaultValues = pair(explicitClient, explicitSecret)
+  } else if (projectClient !== undefined || projectSecret !== undefined) {
+    defaultValues = pair(projectClient, projectSecret)
+  } else if (configured) {
+    defaultValues = pair(configured.client, configured.secret)
+  } else if (scope === TargetScope.Global) {
+    defaultValues = pair()
+  } else {
+    // Parse the target file itself: dotenv's non-overriding environment can
+    // contain values from other sources and must never assemble a mixed pair.
+    let stored: Record<string, string> = {}
+    try {
+      stored = dotenv.parse(
+        readFileSync(
+          path.join(
+            process.projectDir,
+            `.env.${typeof target === 'string' ? target : target.name}`
+          )
+        )
+      )
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    }
+    defaultValues = pair(stored.CLIENT, stored.SECRET)
+  }
+
+  if (!process.stdin.isTTY) {
+    if (!defaultValues.client || !defaultValues.secret)
+      throw new Error(
+        'Set CLIENT and SECRET for non-interactive authentication.'
+      )
+    return { client: defaultValues.client, secret: defaultValues.secret }
+  }
 
   const client = await getString(
     'Please enter your Client ID: ',
     (v) => !!v || 'Client ID is required.',
     defaultValues.client
   )
-  const secret = await getString(
-    'Please enter your Client Secret: ',
-    (v) => !!v || 'Client Secret is required.',
-    defaultValues.secret
+  const { secret } = await prompts(
+    {
+      type: 'password',
+      name: 'secret',
+      message: 'Please enter your Client Secret:',
+      initial: client === defaultValues.client ? defaultValues.secret : '',
+      validate: (v: string) => !!v || 'Client Secret is required.'
+    },
+    {
+      onCancel: () => {
+        throw new Error('Input cancelled.')
+      }
+    }
   )
+  if (!secret) throw new Error('Client Secret is required.')
 
   return { client, secret }
 }
@@ -316,9 +388,9 @@ export const getCredentialsInputSas9 = async (
   const targetName = target.name
   let name = ''
   if (scope === TargetScope.Local) {
-    const result = dotenv.config({
-      path: path.join(process.projectDir, `.env.${targetName}`)
-    })
+    const result = loadDotenv(
+      path.join(process.projectDir, `.env.${targetName}`)
+    )
     if (result.error) {
       process.logger.info(
         `A .env.${targetName} file does not exist. It will be created.`
@@ -354,7 +426,7 @@ export const getCredentialsInputSas9 = async (
 }
 
 export const getDefaultValues = (targetName: string, serverType?: string) => {
-  dotenv.config({ path: path.join(process.projectDir, `.env.${targetName}`) })
+  loadDotenv(path.join(process.projectDir, `.env.${targetName}`))
 
   let defaultClient =
     process.env.CLIENT === 'undefined' ||

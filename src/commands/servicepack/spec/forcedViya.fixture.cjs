@@ -7,6 +7,10 @@ const root = process.env.SASJS_CLI_TEST_ROOT
 const config = require(path.join(root, 'src/utils/config.ts'))
 config.getAuthConfig = async () => ({ access_token: 'fixture-token' })
 const { SASViyaApiClient } = require('@sasjs/adapter/node')
+const { RequestClient } = require('@sasjs/adapter/request/RequestClient')
+// Resolve the bearer at the HTTP boundary: provider-capable adapters supply it
+// per request rather than passing it to these higher-level API methods.
+RequestClient.prototype.get = async (_url, token) => ({ fixtureToken: token })
 const events = []
 const save = () =>
   fs.writeFileSync(process.env.SASJS_CLI_EVENTS, JSON.stringify(events))
@@ -14,7 +18,8 @@ SASViyaApiClient.prototype.recycleDeploymentFolder = async function (
   appLoc,
   token
 ) {
-  events.push({ operation: 'recycle', appLoc, token })
+  const resolved = await this.requestClient.get('/fixture-token', token)
+  events.push({ operation: 'recycle', appLoc, token: resolved.fixtureToken })
   save()
   return {
     parentId: '22222222-2222-4222-8222-222222222222',
@@ -32,7 +37,10 @@ SASViyaApiClient.prototype.createFolder = async function (
   token,
   force
 ) {
-  events.push({ operation: 'create', name, parent, parentUri, token, force })
+  const resolved = await this.requestClient.get('/fixture-token', token)
+  events.push({
+    operation: 'create', name, parent, parentUri, token: resolved.fixtureToken, force
+  })
   save()
   return {
     name,

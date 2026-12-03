@@ -63,10 +63,9 @@ describe('sasjs context edit', () => {
     )
 
     expect(err).toBeInstanceOf(Error)
-    expect(err.message).toEqual('Test Error')
+    expect(err.message).toEqual('Error fetching context.')
     expect(process.logger.error).toHaveBeenLastCalledWith(
-      `An error has occurred while fetching context ${testContext.name}: `,
-      new Error('Test Error')
+      'Error fetching context. Check server permissions and connectivity.'
     )
     expect(sasjs.getComputeContextById).not.toHaveBeenCalled()
   })
@@ -81,10 +80,9 @@ describe('sasjs context edit', () => {
     )
 
     expect(err).toBeInstanceOf(Error)
-    expect(err.message).toEqual('Test Error')
+    expect(err.message).toEqual('Error fetching context.')
     expect(process.logger.error).toHaveBeenLastCalledWith(
-      `An error has occurred while fetching context ${testContext.name}: `,
-      new Error('Test Error')
+      'Error fetching context. Check server permissions and connectivity.'
     )
     expect(fileModule.createFile).not.toHaveBeenCalled()
   })
@@ -99,10 +97,9 @@ describe('sasjs context edit', () => {
     )
 
     expect(err).toBeInstanceOf(Error)
-    expect(err.message).toEqual('Test Error')
+    expect(err.message).toEqual('Error stringifying context JSON.')
     expect(process.logger.error).toHaveBeenLastCalledWith(
-      `Error stringifying context JSON: `,
-      new Error('Test Error')
+      'Error stringifying context JSON.'
     )
     expect(fileModule.createFile).not.toHaveBeenCalled()
   })
@@ -117,10 +114,9 @@ describe('sasjs context edit', () => {
     )
 
     expect(err).toBeInstanceOf(Error)
-    expect(err.message).toEqual('Test Error')
+    expect(err.message).toEqual('Error creating context JSON file.')
     expect(process.logger.error).toHaveBeenLastCalledWith(
-      `Error creating context JSON file: `,
-      new Error('Test Error')
+      'Error creating context JSON file.'
     )
     expect(process.logger.success).not.toHaveBeenCalled()
   })

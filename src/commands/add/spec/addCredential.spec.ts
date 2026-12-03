@@ -9,6 +9,7 @@ import dotenv from 'dotenv'
 import path from 'path'
 import * as authUtils from '../../../utils/auth'
 import * as fileUtils from '@sasjs/utils/file'
+import * as secretFile from '../../../utils/secretFile'
 import * as configUtils from '../../../utils/config'
 import * as inputModule from '../internal/input'
 import { getDefaultValues } from '../internal/input'
@@ -16,10 +17,122 @@ import { TargetScope } from '../../../types'
 import { contextName } from '../../../utils'
 
 describe('addCredential', () => {
+  afterEach(() => {
+    delete (process.stdin as any).isTTY
+  })
+  it.each([ServerType.Sas9, ServerType.Sasjs])(
+    'rejects an explicit Viya grant on %s before prompting',
+    async (serverType) => {
+      const target = new Target({
+        name: 'other',
+        serverType,
+        serverUrl: '',
+        appLoc: '/'
+      })
+      const prompt = jest
+        .spyOn(inputModule, 'getAndValidateServerUrl')
+        .mockRejectedValue(new Error('unexpected prompt'))
+      await expect(
+        addCredential(target, false, TargetScope.Local, 'client_credentials')
+      ).rejects.toThrow(/grant.type.*viya/i)
+      expect(prompt).not.toHaveBeenCalled()
+    }
+  )
+
+  it('uses credentials from a global target in noninteractive setup', async () => {
+    Object.defineProperty(process.stdin, 'isTTY', {
+      configurable: true,
+      value: false
+    })
+    process.projectDir = '.'
+    const savedClient = process.env.CLIENT,
+      savedSecret = process.env.SECRET
+    delete process.env.CLIENT
+    delete process.env.SECRET
+    try {
+      const target = new Target({
+        name: 'global-input',
+        serverUrl: 'https://example.invalid',
+        serverType: ServerType.SasViya,
+        appLoc: '/test',
+        authConfig: { client: 'global-client', secret: 'global-secret' } as any
+      })
+      await expect(
+        inputModule.getCredentialsInputForViya(target, TargetScope.Global)
+      ).resolves.toEqual({ client: 'global-client', secret: 'global-secret' })
+    } finally {
+      if (savedClient === undefined) delete process.env.CLIENT
+      else process.env.CLIENT = savedClient
+      if (savedSecret === undefined) delete process.env.SECRET
+      else process.env.SECRET = savedSecret
+    }
+  })
+  it('fails before an authorization-code prompt without a TTY', async () => {
+    process.projectDir = '.'
+    setupMocks()
+    const target = new Target({
+      name: 'noninteractive',
+      serverUrl: 'https://example.invalid',
+      serverType: ServerType.SasViya,
+      appLoc: '/test'
+    })
+    await expect(
+      addCredential(target, false, TargetScope.Local, 'authorization_code')
+    ).rejects.toThrow(/interactive|TTY/i)
+    expect(authUtils.getNewAccessToken).not.toHaveBeenCalled()
+  })
+  it('fails closed when discovery is inconclusive in non-interactive mode', async () => {
+    process.projectDir = '.'
+    setupMocks()
+    jest.spyOn(authUtils, 'discoverViyaGrants').mockResolvedValue({
+      authorization_code: 'unknown',
+      client_credentials: 'supported'
+    })
+    const target = new Target({
+      name: 'test-target',
+      serverUrl: 'https://example.invalid',
+      serverType: ServerType.SasViya,
+      appLoc: '/test'
+    })
+    await expect(
+      addCredential(target, false, TargetScope.Local)
+    ).rejects.toThrow(/--grant-type/)
+    expect(authUtils.getNewAccessToken).not.toHaveBeenCalled()
+  })
+  it('saves an explicitly selected client credentials grant without authorizing a user', async () => {
+    process.projectDir = '.'
+    setupMocks()
+    jest.spyOn(authUtils, 'getClientCredentialsToken').mockResolvedValue({
+      access_token: 'service-token',
+      accessTokenExpiresAt: Date.now() + 3600000
+    })
+    const target = new Target({
+      name: 'test-target',
+      serverUrl: 'https://example.invalid',
+      serverType: ServerType.SasViya,
+      appLoc: '/test'
+    })
+    await (addCredential as any)(
+      target,
+      false,
+      TargetScope.Local,
+      'client_credentials'
+    )
+    expect(authUtils.getNewAccessToken).not.toHaveBeenCalled()
+    const env = await fileUtils.readFile('.env.test-target')
+    expect(env).toContain('GRANT_TYPE=client_credentials')
+    expect(env).toContain('ACCESS_TOKEN=service-token')
+    expect(env).not.toContain('REFRESH_TOKEN=')
+    await fileUtils.deleteFile('.env.test-target')
+  })
   it('prompts the user to enter the server URL if not found', async () => {
     process.projectDir = '.'
 
     setupMocks()
+    Object.defineProperty(process.stdin, 'isTTY', {
+      value: true,
+      configurable: true
+    })
     const target = new Target({
       name: 'test-target',
       serverUrl: '',
@@ -59,10 +172,15 @@ describe('addCredential - insecure connections', () => {
   beforeEach(() => {
     process.projectDir = '.'
     setupMocks()
+    Object.defineProperty(process.stdin, 'isTTY', {
+      value: true,
+      configurable: true
+    })
   })
 
   afterEach(async () => {
     jest.restoreAllMocks()
+    delete (process.stdin as any).isTTY
     await fileUtils.deleteFile(path.join('.', '.env.test-insecure'))
   })
 
@@ -191,6 +309,26 @@ describe('getTokens', () => {
 })
 
 describe('createEnvFile', () => {
+  it('round-trips hash secrets and rejects multiline injection', async () => {
+    process.projectDir = '.'
+    const spy = jest
+      .spyOn(secretFile, 'writeSecretFile')
+      .mockResolvedValue(undefined as any)
+    await createEnvFileForViya('safe', 'client', 'secret#value', 'token', '')
+    expect(dotenv.parse(spy.mock.calls[0][1] as string).SECRET).toBe(
+      'secret#value'
+    )
+    await expect(
+      createEnvFileForViya(
+        'safe',
+        'client',
+        'secret\nGRANT_TYPE=authorization_code',
+        'token',
+        ''
+      )
+    ).rejects.toThrow(/unsupported/i)
+    expect(spy).toHaveBeenCalledTimes(1)
+  })
   it('should create a dotenv file with the supplied information', async () => {
     const targetName = 'testAddCredential'
     const clientId = 'cli3nt'
@@ -201,7 +339,7 @@ describe('createEnvFile', () => {
     process.projectDir = '.'
     const expectedEnvFilePath = path.join('.', `.env.${targetName}`)
     const createSpy = jest
-      .spyOn(fileUtils, 'createFile')
+      .spyOn(secretFile, 'writeSecretFile')
       .mockImplementation(() => Promise.resolve())
 
     await createEnvFileForViya(
@@ -220,6 +358,14 @@ describe('createEnvFile', () => {
 })
 
 describe('getDefaultValues', () => {
+  it('uses client and secret environment variables without prompting in CI', async () => {
+    process.projectDir = '.'
+    process.env.CLIENT = 'ci-client'
+    process.env.SECRET = 'ci-secret'
+    await expect(
+      inputModule.getCredentialsInputForViya('ci-target')
+    ).resolves.toEqual({ client: 'ci-client', secret: 'ci-secret' })
+  }, 1000)
   afterEach(() => {
     dotenv.config()
   })
@@ -246,6 +392,10 @@ describe('getDefaultValues', () => {
 })
 
 const setupMocks = () => {
+  jest.spyOn(authUtils, 'discoverViyaGrants').mockResolvedValue({
+    authorization_code: 'supported',
+    client_credentials: 'unsupported'
+  })
   jest
     .spyOn(inputModule, 'getAndValidateServerUrl')
     .mockImplementation(() => Promise.resolve('http://server.com'))

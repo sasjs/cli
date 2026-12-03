@@ -13,11 +13,19 @@ export const deleteFolder = async (
 ) => {
   const deletedFolder = await sasjs
     .deleteFolder(path, accessToken)
-    .catch((err) => {
-      process.logger?.error(`Error deleting folder ${path}: `, err)
-      throw err
+    .catch(() => {
+      process.logger?.error(
+        'Folder deletion failed. Check server permissions and connectivity.'
+      )
+      throw new Error('Folder deletion failed.')
     })
 
+  if (!deletedFolder) {
+    process.logger?.error(
+      'Folder deletion failed. Check server permissions and connectivity.'
+    )
+    throw new Error('Folder deletion failed.')
+  }
   if (deletedFolder) {
     process.logger?.success(`Folder '${path}' has been moved to 'Recycle Bin'.`)
   }

@@ -20,11 +20,19 @@ export async function create(config: any, sasjs: SASjs, accessToken: string) {
       autoExecLines,
       accessToken
     )
-    .catch((err) => {
-      process.logger?.error('Error creating context: ', err)
-      throw err
+    .catch(() => {
+      process.logger?.error(
+        'Error creating context. Check server permissions and connectivity.'
+      )
+      throw new Error('Error creating context.')
     })
 
+  if (!createdContext) {
+    process.logger?.error(
+      'Error creating context. Check server permissions and connectivity.'
+    )
+    throw new Error('Error creating context.')
+  }
   if (createdContext) {
     process.logger?.success(
       `Context '${name}' with id '${createdContext.id}' successfully created!`

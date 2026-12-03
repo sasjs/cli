@@ -16,13 +16,21 @@ import {
   AuthConfigSas9,
   SyncDirectoryMap
 } from '@sasjs/utils'
-import { getNewAccessToken, refreshTokens, SAS_CLI_CLIENT_ID } from './auth'
+import {
+  getNewAccessToken,
+  refreshTokens,
+  SAS_CLI_CLIENT_ID,
+  getClientCredentialsToken
+} from './auth'
 import {
   isAccessTokenExpiring,
   isRefreshTokenExpiring
 } from '@sasjs/utils/auth'
 import path from 'path'
 import dotenv from 'dotenv'
+import { dotenvValue } from './dotenvValue'
+import { explicitEnv, projectEnv, setLoadedEnv } from './envProvenance'
+import { writeSecretFile } from './secretFile'
 import { TargetScope } from '../types/targetScope'
 import { loadEnvVariables, isSasJsServerInServerMode } from './utils'
 
@@ -301,7 +309,7 @@ export async function saveGlobalRcFile(content: string) {
   const homeDir = require('os').homedir()
   const rcFilePath = path.join(homeDir, '.sasjsrc')
 
-  await createFile(rcFilePath, content)
+  await writeSecretFile(rcFilePath, content)
 
   return rcFilePath
 }
@@ -685,9 +693,70 @@ const resolveCredentials = async (
   refresh_token?: string
   client?: string
   secret?: string
+  grantType?: string
+  processService?: boolean
 }> => {
   const local = await findTargetLocally(target?.name)
   const targetEnvFile = await readTargetEnvFile(target?.name)
+
+  const envBundle = {
+    access_token: sanitizeEnvValue(targetEnvFile?.ACCESS_TOKEN),
+    refresh_token: sanitizeEnvValue(targetEnvFile?.REFRESH_TOKEN),
+    client: sanitizeEnvValue(targetEnvFile?.CLIENT),
+    secret: sanitizeEnvValue(targetEnvFile?.SECRET),
+    grantType: sanitizeEnvValue(targetEnvFile?.GRANT_TYPE)
+  }
+  const configBundle = {
+    access_token: sanitizeEnvValue(target?.authConfig?.access_token),
+    refresh_token: sanitizeEnvValue(target?.authConfig?.refresh_token),
+    client: sanitizeEnvValue(target?.authConfig?.client),
+    secret: sanitizeEnvValue(target?.authConfig?.secret),
+    grantType: sanitizeEnvValue(
+      (target?.authConfig as AuthConfig & { grantType?: string })?.grantType
+    )
+  }
+  const processBundle = {
+    access_token: sanitizeEnvValue(process.env.ACCESS_TOKEN),
+    refresh_token: sanitizeEnvValue(process.env.REFRESH_TOKEN),
+    client: sanitizeEnvValue(process.env.CLIENT),
+    secret: sanitizeEnvValue(process.env.SECRET),
+    grantType: sanitizeEnvValue(process.env.GRANT_TYPE)
+  }
+  const hasCredentials = (bundle: typeof configBundle) =>
+    Object.values(bundle).some((v) => v !== undefined && v !== '')
+  const ordered = local.target
+    ? [envBundle, configBundle, processBundle]
+    : [configBundle, envBundle, processBundle]
+  // The source of the grant selects the entire identity. Shell fields must not
+  // borrow from a project file, nor either from a persisted per-target bundle.
+  const identityValue = sanitizeEnvValue(explicitEnv('GRANT_TYPE'))
+    ? explicitEnv
+    : projectEnv
+  const explicitBundle = {
+    access_token: sanitizeEnvValue(identityValue('ACCESS_TOKEN')),
+    refresh_token: sanitizeEnvValue(identityValue('REFRESH_TOKEN')),
+    client: sanitizeEnvValue(identityValue('CLIENT')),
+    secret: sanitizeEnvValue(identityValue('SECRET')),
+    grantType: sanitizeEnvValue(identityValue('GRANT_TYPE'))
+  }
+  const chosen = explicitBundle.grantType
+    ? explicitBundle
+    : ordered.find(hasCredentials) || processBundle
+  // Do not persist environment-sourced service credentials into a target store:
+  // another invocation may intentionally use that target's user identity.
+  if (explicitBundle.grantType && chosen.grantType === 'client_credentials')
+    return { ...chosen, refresh_token: undefined, processService: true }
+  if (chosen.grantType)
+    return chosen.grantType === 'client_credentials'
+      ? { ...chosen, refresh_token: undefined }
+      : chosen
+  // Never borrow fields from a different service identity for a user bundle.
+  if (
+    ordered.some(
+      (bundle) => bundle !== chosen && bundle.grantType === 'client_credentials'
+    )
+  )
+    return chosen
 
   const resolve = (configValue: string | undefined, envKey: string) => {
     // a blank value is not a value. `sanitizeEnvValue` maps only the literals
@@ -713,7 +782,8 @@ const resolveCredentials = async (
     access_token: resolve(target?.authConfig?.access_token, 'ACCESS_TOKEN'),
     refresh_token: resolve(target?.authConfig?.refresh_token, 'REFRESH_TOKEN'),
     client: resolve(target?.authConfig?.client, 'CLIENT'),
-    secret: resolve(target?.authConfig?.secret, 'SECRET')
+    secret: resolve(target?.authConfig?.secret, 'SECRET'),
+    grantType: chosen.grantType
   }
 }
 
@@ -740,19 +810,57 @@ const resolveCredentials = async (
  * @param {Target} target - the target to get an access token for.
  * @returns {AuthConfig} - an object containing an access token, refresh token, client ID and secret.
  */
-export async function getAuthConfig(target: Target): Promise<AuthConfig> {
+export async function getAuthConfig(
+  target: Target,
+  options: { preserveUserIdentity?: boolean } = {}
+): Promise<AuthConfig> {
   const { access_token: resolvedAccessToken, ...credentials } =
     await resolveCredentials(target)
 
-  let access_token = resolvedAccessToken || ''
-
-  if (!access_token) {
-    await overrideEnvVariables(target?.name)
-    access_token = sanitizeEnvValue(process.env.ACCESS_TOKEN) || ''
+  if (
+    credentials.grantType &&
+    !['client_credentials', 'authorization_code'].includes(
+      credentials.grantType
+    )
+  ) {
+    throw new Error('Unrecognized OAuth grant type in credentials.')
   }
+
+  let access_token = resolvedAccessToken || ''
 
   const { client } = credentials
   let { refresh_token, secret } = credentials
+
+  if (credentials.grantType === 'client_credentials') {
+    if (target.serverType !== ServerType.SasViya || !client || !secret) {
+      throw new Error(
+        'Client credentials grant requires a Viya target, client ID and secret.'
+      )
+    }
+    // Persisted service tokens have no trustworthy lifetime. Mint anew for each
+    // invocation; the adapter receives the exact expiry for in-process polling.
+    const token = await getClientCredentialsToken(target, client, secret)
+    access_token = token.access_token
+    if (!credentials.processService)
+      await saveTokens(
+        target.name,
+        access_token,
+        '',
+        client,
+        secret,
+        'client_credentials'
+      )
+    return {
+      access_token,
+      client,
+      secret,
+      grantType: 'client_credentials',
+      accessTokenExpiresAt: token.accessTokenExpiresAt
+    } as AuthConfig & {
+      grantType: 'client_credentials'
+      accessTokenExpiresAt: number
+    }
+  }
 
   const passwordGrantHint = `\nAlternatively, run 'sasjs auth login -t ${target?.name}' to authenticate with your SAS username and password (no client/secret required).`
 
@@ -834,6 +942,10 @@ export async function getAuthConfig(target: Target): Promise<AuthConfig> {
 
     let tokens
     if (isRefreshTokenExpiring(refresh_token)) {
+      if (options.preserveUserIdentity && !process.stdin.isTTY)
+        throw new Error(
+          'The user refresh token is unavailable or expired. Re-authenticate and retry deployment.'
+        )
       tokens = await getNewAccessToken(sasjs, client, secret, target)
     } else {
       tokens = await refreshTokens(sasjs, client, secret, refresh_token || '')
@@ -870,7 +982,8 @@ export const saveTokens = async (
   access_token: string,
   refresh_token: string,
   client?: string,
-  secret?: string
+  secret?: string,
+  grantType?: 'client_credentials'
 ): Promise<void> => {
   const local = await findTargetLocally(targetName)
 
@@ -886,13 +999,13 @@ export const saveTokens = async (
     // so an absent secret must not be written as an empty SECRET line - a
     // consumer cannot tell 'no secret' from 'empty secret' otherwise.
     const clientSecretContent = client
-      ? `CLIENT=${client}\n${secret ? `SECRET=${secret}\n` : ''}`
+      ? `CLIENT=${dotenvValue(client)}\n${secret ? `SECRET=${dotenvValue(secret)}\n` : ''}`
       : ''
-    const envFileContent = `${clientSecretContent}ACCESS_TOKEN=${access_token}\nREFRESH_TOKEN=${refresh_token}\n${
-      VERBOSE ? 'VERBOSE=' + VERBOSE + '\n' : ''
+    const envFileContent = `${clientSecretContent}${grantType ? `GRANT_TYPE=${grantType}\n` : ''}ACCESS_TOKEN=${dotenvValue(access_token)}\n${refresh_token ? `REFRESH_TOKEN=${dotenvValue(refresh_token)}\n` : ''}${
+      VERBOSE ? 'VERBOSE=' + dotenvValue(VERBOSE) + '\n' : ''
     }`
     const envFilePath = path.join(process.projectDir, `.env.${targetName}`)
-    await createFile(envFilePath, envFileContent)
+    await writeSecretFile(envFilePath, envFileContent)
 
     process.logger?.success(`Environment file saved at ${envFilePath}`)
   } else {
@@ -919,7 +1032,8 @@ export const saveTokens = async (
         ? { client, secret: secret || undefined }
         : { client: undefined, secret: undefined }),
       access_token,
-      refresh_token
+      refresh_token: refresh_token || undefined,
+      grantType
     }
     await saveToGlobalConfig(
       new Target(targetJson),
@@ -951,9 +1065,18 @@ export const persistTokensRefreshedByAdapter = (
     // invocation unable to authenticate. Sanitizing happens in the resolver, so
     // a literal 'null'/'undefined' (or `process.env.X = undefined`, which Node
     // stores as the string "undefined") cannot reach the file.
-    const { client, secret } = await resolveCredentials(target)
+    const { client, secret, grantType, processService } =
+      await resolveCredentials(target)
+    if (processService) return
 
-    await saveTokens(target.name, access_token, refresh_token, client, secret)
+    await saveTokens(
+      target.name,
+      access_token,
+      refresh_token || '',
+      client,
+      secret,
+      grantType === 'client_credentials' ? grantType : undefined
+    )
   }
 }
 
@@ -1012,11 +1135,6 @@ export function getAuthConfigSAS9(target: Target): AuthConfigSas9 {
 export async function getAccessToken(target: Target, checkIfExpiring = true) {
   const credentials = await resolveCredentials(target)
   let accessToken = credentials.access_token || ''
-
-  if (!accessToken) {
-    await overrideEnvVariables(target?.name)
-    accessToken = sanitizeEnvValue(process.env.ACCESS_TOKEN) || ''
-  }
 
   if (!accessToken) {
     throw new Error(
@@ -1086,7 +1204,7 @@ export const overrideEnvVariables = async (targetName: string) => {
 
   const targetEnvConfig = dotenv.parse(targetEnvFile)
   for (const k in targetEnvConfig) {
-    process.env[k] = targetEnvConfig[k]
+    setLoadedEnv(k, targetEnvConfig[k])
   }
 }
 

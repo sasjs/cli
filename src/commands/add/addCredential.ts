@@ -6,7 +6,7 @@ import {
   getSASjs,
   targetWithInsecureHttps
 } from '../../utils'
-import { createFile } from '@sasjs/utils'
+import { writeSecretFile } from '../../utils/secretFile'
 import {
   getAndValidateServerUrl,
   getCredentialsInputForViya,
@@ -15,6 +15,11 @@ import {
 } from './internal/input'
 import { TargetScope } from '../../types/targetScope'
 import { saveConfig } from './internal/saveConfig'
+import { discoverViyaGrants, getClientCredentialsToken } from '../../utils/auth'
+import { getChoice } from '@sasjs/utils/input'
+import { dotenvValue } from '../../utils/dotenvValue'
+
+export type ViyaGrant = 'authorization_code' | 'client_credentials'
 
 /**
  * Creates a .env file for the specified target.
@@ -27,8 +32,12 @@ import { saveConfig } from './internal/saveConfig'
 export const addCredential = async (
   target: Target,
   insecure: boolean,
-  targetScope: TargetScope
+  targetScope: TargetScope,
+  selectedGrant?: ViyaGrant
 ): Promise<Target> => {
+  if (selectedGrant && target.serverType !== ServerType.SasViya)
+    throw new Error('--grant-type is only supported for Viya targets.')
+
   if (insecure) process.logger?.warn('Executing with insecure connection.')
 
   if (!target.serverUrl) {
@@ -46,15 +55,73 @@ export const addCredential = async (
   switch (target.serverType) {
     case ServerType.SasViya:
       {
-        const { client, secret } = await getCredentialsInputForViya(target.name)
+        const { client, secret } = await getCredentialsInputForViya(
+          target,
+          targetScope
+        )
 
-        const { access_token, refresh_token } = await getTokens(
-          requestTarget,
-          client,
-          secret
-        ).catch((err) => {
-          throw err
-        })
+        if (
+          selectedGrant &&
+          !['authorization_code', 'client_credentials'].includes(selectedGrant)
+        )
+          throw new Error('Invalid grant type.')
+        let grant = selectedGrant
+        if (!grant) {
+          const statuses = await discoverViyaGrants(
+            requestTarget,
+            client,
+            secret
+          )
+          process.logger?.info(
+            `Grant discovery: client_credentials=${statuses.client_credentials}, authorization_code=${statuses.authorization_code}.`
+          )
+          if (
+            statuses.client_credentials === 'supported' &&
+            statuses.authorization_code === 'unsupported'
+          )
+            grant = 'client_credentials'
+          else if (
+            statuses.authorization_code === 'supported' &&
+            statuses.client_credentials === 'unsupported'
+          )
+            grant = 'authorization_code'
+          else {
+            if (!process.stdin.isTTY)
+              throw new Error(
+                'Grant choice is ambiguous or unknown. Specify --grant-type authorization_code or client_credentials.'
+              )
+            const choice = await getChoice(
+              'Choose an OAuth grant (client credentials uses the client identity, not your user identity):',
+              'Choose a grant.',
+              [
+                { title: 'Authorization code (user identity)', value: 1 },
+                { title: 'Client credentials (client identity)', value: 2 }
+              ]
+            )
+            if (choice !== 1 && choice !== 2)
+              throw new Error('Grant choice cancelled.')
+            grant = choice === 1 ? 'authorization_code' : 'client_credentials'
+          }
+        }
+        process.logger?.info(
+          `Selected Viya OAuth grant: ${grant} (${grant === 'client_credentials' ? 'client identity' : 'user identity'}). Permissions, ownership and compute runtime identity may differ.`
+        )
+        if (grant === 'authorization_code' && !process.stdin.isTTY)
+          throw new Error(
+            'Authorization code authentication requires an interactive TTY.'
+          )
+        const tokens =
+          grant === 'client_credentials'
+            ? {
+                ...(await getClientCredentialsToken(
+                  requestTarget,
+                  client,
+                  secret
+                )),
+                refresh_token: ''
+              }
+            : await getTokens(requestTarget, client, secret)
+        const { access_token, refresh_token } = tokens
 
         if (targetScope === TargetScope.Local) {
           await createEnvFileForViya(
@@ -62,12 +129,19 @@ export const addCredential = async (
             client,
             secret,
             access_token,
-            refresh_token
+            refresh_token,
+            grant === 'client_credentials' ? grant : undefined
           )
         } else {
           target = new Target({
             ...target.toJson(false),
-            authConfig: { client, secret, access_token, refresh_token }
+            authConfig: {
+              client,
+              secret,
+              access_token,
+              ...(refresh_token ? { refresh_token } : {}),
+              ...(grant === 'client_credentials' ? { grantType: grant } : {})
+            }
           })
         }
       }
@@ -174,12 +248,13 @@ export const createEnvFileForViya = async (
   client: string,
   secret: string,
   accessToken: string,
-  refreshToken: string
+  refreshToken: string,
+  grantType?: 'client_credentials'
 ): Promise<void> => {
-  const envFileContent = `CLIENT=${client}\nSECRET=${secret}\nACCESS_TOKEN=${accessToken}\nREFRESH_TOKEN=${refreshToken}\n`
+  const envFileContent = `CLIENT=${dotenvValue(client)}\nSECRET=${dotenvValue(secret)}\n${grantType ? `GRANT_TYPE=${grantType}\n` : ''}ACCESS_TOKEN=${dotenvValue(accessToken)}\n${refreshToken ? `REFRESH_TOKEN=${dotenvValue(refreshToken)}\n` : ''}`
   const envFilePath = path.join(process.projectDir, `.env.${targetName}`)
 
-  await createFile(envFilePath, envFileContent)
+  await writeSecretFile(envFilePath, envFileContent)
 
   process.logger?.success(`Environment file saved at ${envFilePath}`)
 }
@@ -192,7 +267,7 @@ export const createEnvFileForSas9 = async (
   const envFileContent = `SAS_USERNAME=${userName}\nSAS_PASSWORD=${password}\n`
   const envFilePath = path.join(process.projectDir, `.env.${targetName}`)
 
-  await createFile(envFilePath, envFileContent)
+  await writeSecretFile(envFilePath, envFileContent)
 
   process.logger?.success(`Environment file saved at ${envFilePath}`)
 }
@@ -206,7 +281,7 @@ export const createEnvFileForSasjs = async (
   const envFileContent = `CLIENT=${client}\nACCESS_TOKEN=${accessToken}\nREFRESH_TOKEN=${refreshToken}\n`
   const envFilePath = path.join(process.projectDir, `.env.${targetName}`)
 
-  await createFile(envFilePath, envFileContent)
+  await writeSecretFile(envFilePath, envFileContent)
 
   process.logger?.success(`Environment file saved at ${envFilePath}`)
 }

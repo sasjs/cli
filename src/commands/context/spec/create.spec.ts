@@ -70,10 +70,9 @@ describe('sasjs context create', () => {
       testToken
     )
     expect(error).toBeInstanceOf(Error)
-    expect(error.message).toEqual('Test Error')
+    expect(error.message).toEqual('Error creating context.')
     expect(logger.error).toHaveBeenCalledWith(
-      'Error creating context: ',
-      new Error('Test Error')
+      'Error creating context. Check server permissions and connectivity.'
     )
   })
 })

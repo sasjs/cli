@@ -9,6 +9,17 @@ import { ReturnCode } from '../../../types/command'
 import { LoginRequiredError } from '@sasjs/adapter/node'
 
 describe('AddCommand', () => {
+  it('accepts an explicit Viya grant type', () => {
+    const command = new AddCommand([
+      'node',
+      'sasjs',
+      'add',
+      'cred',
+      '--grant-type',
+      'client_credentials'
+    ])
+    expect((command as any).grantType).toBe('client_credentials')
+  })
   const defaultArgs = ['node', 'sasjs']
 
   beforeEach(() => {

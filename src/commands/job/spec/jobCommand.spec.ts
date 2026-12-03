@@ -75,6 +75,13 @@ describe('JobCommand', () => {
       )
     })
 
+    it('returns an error when the Viya executor reports a log retrieval failure', async () => {
+      jest.spyOn(viyaExecuteModule, 'executeJobViya').mockResolvedValue(false)
+      expect(await new JobCommand([...defaultArgs, jobPath]).execute()).toBe(
+        ReturnCode.InternalError
+      )
+    })
+
     it('should switch the log check off for --no-logcheck', async () => {
       await executeCommandWrapper([jobPath, '--no-logcheck'])
 

@@ -20,7 +20,7 @@ import {
 import SASjs from '@sasjs/adapter/node'
 import { withoutTrailingSlash } from './url'
 import { displayError } from './displayResult'
-import dotenv from 'dotenv'
+import { loadDotenv } from './envProvenance'
 import { extractZip } from './zip'
 import { LogJson } from '../types'
 import { getSASjs } from './config'
@@ -566,7 +566,7 @@ export const loadEnvVariables = async (fileName: string) => {
       ? path.join(process.cwd(), '..', fileName)
       : null
   if (envFilePath) {
-    dotenv.config({ path: envFilePath })
+    loadDotenv(envFilePath)
   }
 }
 

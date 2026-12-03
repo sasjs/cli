@@ -33,6 +33,54 @@ describe('getComputeContexts', () => {
     jest.restoreAllMocks()
   })
 
+  it('uses the just-saved local target token rather than an unrelated process token', async () => {
+    const fs = require('fs')
+    const os = require('os')
+    const path = require('path')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'contexts-identity-'))
+    const oldDir = process.projectDir
+    const oldToken = process.env.ACCESS_TOKEN
+    const { contextsSpy } = setup()
+    try {
+      process.projectDir = dir
+      process.env.ACCESS_TOKEN = 'other-user-token'
+      fs.writeFileSync(
+        path.join(dir, '.env.test-target'),
+        'GRANT_TYPE=client_credentials\nACCESS_TOKEN=service-token\n'
+      )
+      await getComputeContexts(target, TargetScope.Local, false)
+      expect(contextsSpy).toHaveBeenCalledWith('service-token')
+    } finally {
+      process.projectDir = oldDir
+      if (oldToken === undefined) delete process.env.ACCESS_TOKEN
+      else process.env.ACCESS_TOKEN = oldToken
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses to borrow a process token when the target token is missing', async () => {
+    const fs = require('fs')
+    const os = require('os')
+    const path = require('path')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'contexts-missing-'))
+    const oldDir = process.projectDir
+    const oldToken = process.env.ACCESS_TOKEN
+    const { contextsSpy } = setup()
+    try {
+      process.projectDir = dir
+      process.env.ACCESS_TOKEN = 'other-user-token'
+      await expect(
+        getComputeContexts(target, TargetScope.Local, false)
+      ).rejects.toThrow(/No access token/)
+      expect(contextsSpy).not.toHaveBeenCalled()
+    } finally {
+      process.projectDir = oldDir
+      if (oldToken === undefined) delete process.env.ACCESS_TOKEN
+      else process.env.ACCESS_TOKEN = oldToken
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('sends the insecure options with the request when insecure is true', async () => {
     const { contextsSpy, getSASjsSpy } = setup()
 

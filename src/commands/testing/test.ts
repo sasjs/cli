@@ -14,7 +14,10 @@ import {
   TestResultCsv
 } from '../../types'
 import { sasFileRegExp } from '../../utils/file'
-import { getAuthConfig } from '../../utils/config'
+import {
+  getAuthConfig,
+  persistTokensRefreshedByAdapter
+} from '../../utils/config'
 import { displayError, displaySuccess } from '../../utils/displayResult'
 import { withoutTrailingSlash } from '../../utils/url'
 import {
@@ -190,7 +193,13 @@ export async function runTest(
       .request(
         sasJobLocation,
         {},
-        { username, password },
+        {
+          username,
+          password,
+          ...(target.serverType === ServerType.SasViya
+            ? { onTokensRefreshed: persistTokensRefreshedByAdapter(target) }
+            : {})
+        },
         () => {
           displayError(null, 'Login callback called. Request failed.')
         },

@@ -54,10 +54,9 @@ describe('sasjs context edit', () => {
     )
 
     expect(err).toBeInstanceOf(Error)
-    expect(err.message).toEqual('Test Error')
+    expect(err.message).toEqual('Error deleting context.')
     expect(process.logger.error).toHaveBeenLastCalledWith(
-      `Error deleting context '${testContext.name}': `,
-      new Error('Test Error')
+      'Error deleting context. Check server permissions and connectivity.'
     )
     expect(process.logger.success).not.toHaveBeenCalled()
   })

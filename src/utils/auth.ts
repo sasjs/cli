@@ -67,12 +67,161 @@ export async function refreshTokens(
   return { access_token, refresh_token }
 }
 
-/**
- * The pre-registered, secret-less OAuth client that ships with every SAS Viya
- * deployment (used by the official SAS Viya CLI). Allows authenticating with a
- * SAS username/password (OAuth2 resource owner password grant) when no
- * administrator-registered client/secret is available.
- */
+/** Mints a token for the client identity; errors never contain credentials. */
+export async function getClientCredentialsToken(
+  target: Target,
+  client: string,
+  secret: string
+) {
+  try {
+    const requestedAt = Date.now()
+    const response = await axios.post(
+      `${withoutTrailingSlash(target.serverUrl)}/SASLogon/oauth/token`,
+      new URLSearchParams({ grant_type: 'client_credentials' }).toString(),
+      {
+        auth: { username: client, password: secret },
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json'
+        },
+        httpsAgent: target.httpsAgentOptions
+          ? new https.Agent(target.httpsAgentOptions)
+          : undefined,
+        maxRedirects: 0,
+        timeout: 15000
+      }
+    )
+    if (
+      typeof response.data?.access_token !== 'string' ||
+      !response.data.access_token ||
+      typeof response.data?.expires_in !== 'number' ||
+      !Number.isFinite(response.data.expires_in) ||
+      response.data.expires_in <= 0 ||
+      !Number.isFinite(requestedAt + response.data.expires_in * 1000) ||
+      requestedAt + response.data.expires_in * 1000 <= Date.now()
+    )
+      throw new Error()
+    return {
+      access_token: response.data.access_token as string,
+      accessTokenExpiresAt: requestedAt + response.data.expires_in * 1000
+    }
+  } catch (error) {
+    if (axios.isAxiosError(error)) {
+      const status = error.response?.status
+      const code = error.response?.data?.error
+      const description = error.response?.data?.error_description
+      if (
+        code === 'unauthorized_client' ||
+        code === 'unsupported_grant_type' ||
+        (code === 'invalid_client' && description === 'Unauthorized grant type')
+      )
+        throw new Error(
+          'Client credentials token request failed: grant is not authorized for this client.'
+        )
+      if (code === 'invalid_client')
+        throw new Error(
+          'Client credentials token request failed: invalid client credentials.'
+        )
+      if (code === 'invalid_scope' || status === 403)
+        throw new Error(
+          'Client credentials token request failed: insufficient scope or permission.'
+        )
+      if (!error.response)
+        throw new Error(
+          'Client credentials token request failed: network or TLS error. Check server connectivity and certificate settings.'
+        )
+      if (status && status >= 300 && status < 400)
+        throw new Error(
+          'Client credentials token request failed: token endpoint redirected; check server configuration.'
+        )
+    }
+    throw new Error(
+      'Client credentials token request failed. Check the client credentials and server configuration.'
+    )
+  }
+}
+
+export type GrantStatus = 'supported' | 'unsupported' | 'unknown'
+
+export async function discoverViyaGrants(
+  target: Target,
+  client: string,
+  secret: string
+): Promise<{
+  client_credentials: GrantStatus
+  authorization_code: GrantStatus
+}> {
+  const probe = async (
+    grant: 'client_credentials' | 'authorization_code'
+  ): Promise<{ status: GrantStatus; invalidClient: boolean }> => {
+    try {
+      const fields: Record<string, string> = { grant_type: grant }
+      if (grant === 'authorization_code')
+        fields.code = 'sasjs-invalid-discovery-code'
+      const response = await axios.post(
+        `${withoutTrailingSlash(target.serverUrl)}/SASLogon/oauth/token`,
+        new URLSearchParams(fields).toString(),
+        {
+          auth: { username: client, password: secret },
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json'
+          },
+          httpsAgent: target.httpsAgentOptions
+            ? new https.Agent(target.httpsAgentOptions)
+            : undefined,
+          maxRedirects: 0,
+          timeout: 15000,
+          validateStatus: () => true
+        }
+      )
+      if (
+        grant === 'client_credentials' &&
+        response.status === 200 &&
+        typeof response.data?.access_token === 'string' &&
+        response.data.access_token
+      )
+        return { status: 'supported', invalidClient: false }
+      if (
+        (response.status === 400 || response.status === 401) &&
+        response.data?.error === 'invalid_client' &&
+        response.data?.error_description === 'Unauthorized grant type'
+      )
+        return { status: 'unsupported', invalidClient: false }
+      if (
+        response.status === 400 &&
+        response.data?.error === 'unauthorized_client'
+      )
+        return { status: 'unsupported', invalidClient: false }
+      if (
+        grant === 'authorization_code' &&
+        response.status === 400 &&
+        response.data?.error === 'invalid_grant' &&
+        response.data?.error_description === 'Invalid authorization code'
+      )
+        return { status: 'supported', invalidClient: false }
+      return {
+        status: 'unknown',
+        invalidClient:
+          response.status === 401 || response.data?.error === 'invalid_client'
+      }
+    } catch {
+      return { status: 'unknown', invalidClient: false }
+    }
+  }
+  const [client_credentials, authorization_code] = await Promise.all([
+    probe('client_credentials'),
+    probe('authorization_code')
+  ])
+  if (client_credentials.invalidClient || authorization_code.invalidClient)
+    return { client_credentials: 'unknown', authorization_code: 'unknown' }
+  return {
+    client_credentials: client_credentials.status,
+    authorization_code: authorization_code.status
+  }
+}
+
+/** The pre-registered, secret-less Viya CLI OAuth client. */
 export const SAS_CLI_CLIENT_ID = 'sas.cli'
 
 /**
@@ -185,6 +334,10 @@ export async function getNewAccessToken(
   clientSecret: string,
   target: Target
 ) {
+  if (!process.stdin.isTTY)
+    throw new Error(
+      'Authorization code authentication requires an interactive TTY.'
+    )
   const authUrl = getAuthUrl(target.serverType, target.serverUrl, clientId)
   const authCode = await getAuthCode(authUrl)
   const { access_token, refresh_token } = await sasjsInstance

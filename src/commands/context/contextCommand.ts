@@ -2,6 +2,7 @@ import { readFile, ServerType } from '@sasjs/utils'
 import { CommandExample, ReturnCode } from '../../types/command'
 import { TargetCommand } from '../../types/command/targetCommand'
 import { getAuthConfig, getSASjs } from '../../utils'
+import { enableClientTokenProvider } from '../shared/clientTokenProvider'
 import { create } from './create'
 import { deleteContext } from './delete'
 import { edit } from './edit'
@@ -142,6 +143,22 @@ export class ContextCommand extends TargetCommand {
     return this._config!
   }
 
+  private installTokenProvider(
+    sasjs: ReturnType<typeof getSASjs>,
+    target: Parameters<typeof enableClientTokenProvider>[1],
+    auth: Parameters<typeof enableClientTokenProvider>[2]
+  ) {
+    try {
+      enableClientTokenProvider(sasjs, target, auth)
+      return true
+    } catch {
+      process.logger?.error(
+        'Unable to initialize context authentication. Check adapter support.'
+      )
+      return false
+    }
+  }
+
   async executeCreateContext() {
     const { target } = await this.getTargetInfo()
     const sasjs = getSASjs(target)
@@ -156,10 +173,9 @@ export class ContextCommand extends TargetCommand {
       return ReturnCode.InternalError
     }
 
-    const authConfig = await getAuthConfig(target).catch((err) => {
+    const authConfig = await getAuthConfig(target).catch(() => {
       process.logger?.error(
-        'Unable to create context. Error fetching auth config: ',
-        err
+        'Unable to execute context command. Error fetching auth config.'
       )
       return null
     })
@@ -167,6 +183,8 @@ export class ContextCommand extends TargetCommand {
       return ReturnCode.InternalError
     }
 
+    if (!this.installTokenProvider(sasjs, target, authConfig))
+      return ReturnCode.InternalError
     const returnCode = await create(config, sasjs, authConfig.access_token)
       .then(() => {
         return ReturnCode.Success
@@ -182,10 +200,9 @@ export class ContextCommand extends TargetCommand {
     const { target } = await this.getTargetInfo()
     const sasjs = getSASjs(target)
 
-    const authConfig = await getAuthConfig(target).catch((err) => {
+    const authConfig = await getAuthConfig(target).catch(() => {
       process.logger?.error(
-        'Unable to create context. Error fetching auth config: ',
-        err
+        'Unable to execute context command. Error fetching auth config.'
       )
       return null
     })
@@ -193,6 +210,8 @@ export class ContextCommand extends TargetCommand {
       return ReturnCode.InternalError
     }
 
+    if (!this.installTokenProvider(sasjs, target, authConfig))
+      return ReturnCode.InternalError
     const returnCode = await deleteContext(
       this.parsed.contextName as string,
       sasjs,
@@ -223,10 +242,9 @@ export class ContextCommand extends TargetCommand {
 
     if (!config) return ReturnCode.InternalError
 
-    const authConfig = await getAuthConfig(target).catch((err) => {
+    const authConfig = await getAuthConfig(target).catch(() => {
       process.logger?.error(
-        'Unable to edit context. Error fetching auth config: ',
-        err
+        'Unable to execute context command. Error fetching auth config.'
       )
 
       return null
@@ -234,6 +252,8 @@ export class ContextCommand extends TargetCommand {
 
     if (!authConfig) return ReturnCode.InternalError
 
+    if (!this.installTokenProvider(sasjs, target, authConfig))
+      return ReturnCode.InternalError
     const returnCode = await edit(
       this.parsed.contextName as string,
       config,
@@ -250,10 +270,9 @@ export class ContextCommand extends TargetCommand {
     const { target } = await this.getTargetInfo()
     const sasjs = getSASjs(target)
 
-    const authConfig = await getAuthConfig(target).catch((err) => {
+    const authConfig = await getAuthConfig(target).catch(() => {
       process.logger?.error(
-        'Unable to create context. Error fetching auth config: ',
-        err
+        'Unable to execute context command. Error fetching auth config.'
       )
 
       return null
@@ -261,6 +280,8 @@ export class ContextCommand extends TargetCommand {
 
     if (!authConfig) return ReturnCode.InternalError
 
+    if (!this.installTokenProvider(sasjs, target, authConfig))
+      return ReturnCode.InternalError
     const returnCode = await exportContext(
       this.parsed.contextName as string,
       sasjs,
@@ -285,10 +306,9 @@ export class ContextCommand extends TargetCommand {
 
     const sasjs = getSASjs(target)
 
-    const authConfig = await getAuthConfig(target).catch((err) => {
+    const authConfig = await getAuthConfig(target).catch(() => {
       process.logger?.error(
-        'Unable to create context. Error fetching auth config: ',
-        err
+        'Unable to execute context command. Error fetching auth config.'
       )
 
       return null

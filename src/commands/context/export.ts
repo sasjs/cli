@@ -16,25 +16,35 @@ export async function exportContext(
 ) {
   const context = await sasjs
     .getComputeContextByName(contextName, accessToken)
-    .catch((err) => {
+    .catch(() => {
       process.logger?.error(
-        `An error has occurred while fetching context ${contextName}: `,
-        err
+        'Error fetching context. Check server permissions and connectivity.'
       )
-      throw err
+      throw new Error('Error fetching context.')
     })
 
+  if (!context?.id) {
+    process.logger?.error(
+      'Error fetching context. Check server permissions and connectivity.'
+    )
+    throw new Error('Error fetching context.')
+  }
   if (context && context.id) {
     const contextAllAttributes = await sasjs
       .getComputeContextById(context.id, accessToken)
-      .catch((err) => {
+      .catch(() => {
         process.logger?.error(
-          `An error has occurred while fetching context ${contextName}: `,
-          err
+          'Error fetching context. Check server permissions and connectivity.'
         )
-        throw err
+        throw new Error('Error fetching context.')
       })
 
+    if (!contextAllAttributes) {
+      process.logger?.error(
+        'Error fetching context. Check server permissions and connectivity.'
+      )
+      throw new Error('Error fetching context.')
+    }
     if (contextAllAttributes) {
       delete (contextAllAttributes as any).links
 
@@ -43,16 +53,16 @@ export async function exportContext(
       try {
         output = JSON.stringify(contextAllAttributes, null, 2)
       } catch (error) {
-        process.logger?.error('Error stringifying context JSON: ', error)
-        throw error
+        process.logger?.error('Error stringifying context JSON.')
+        throw new Error('Error stringifying context JSON.')
       }
 
       const outputFileName = sanitizeFileName(contextName) + '.json'
       const outputPath = path.join(process.cwd(), outputFileName)
 
       await createFile(outputPath, output).catch((err) => {
-        process.logger?.error('Error creating context JSON file: ', err)
-        throw err
+        process.logger?.error('Error creating context JSON file.')
+        throw new Error('Error creating context JSON file.')
       })
 
       process.logger?.success(

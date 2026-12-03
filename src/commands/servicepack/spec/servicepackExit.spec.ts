@@ -66,7 +66,10 @@ describe('servicepack deploy process exit', () => {
     const result = run(true)
     const output = result.stdout + result.stderr
     expect(output).toContain('Servicepack deploy failed.')
-    expect(output).toContain('deployServicePack error')
+    expect(output).toContain(
+      'Deploy service pack failed. Check server permissions and connectivity.'
+    )
+    expect(output).not.toContain('simulated redeployment conflict')
     expect(output).not.toContain('Servicepack successfully deployed!')
     expect(result.status).toBe(ReturnCode.InternalError)
   })

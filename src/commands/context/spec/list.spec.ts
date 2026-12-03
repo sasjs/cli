@@ -1,106 +1,121 @@
-import SASjs from '@sasjs/adapter/node'
 import { Logger, LogLevel, ServerType, Target } from '@sasjs/utils'
-import path from 'path'
 import { mockAuthConfig } from '../../job/spec/mocks'
 import { list } from '../list'
-
-const sasjs = new (<jest.Mock<SASjs>>SASjs)()
+import * as configUtils from '../../../utils/config'
 
 const target = new Target({
   name: 'test',
   appLoc: '/Public/test/',
   serverType: ServerType.SasViya,
-  contextName: 'test context'
+  contextName: 'test'
 })
-
-const testExecutableContext = {
-  name: 'testExecutableContext',
-  id: '1',
-  createdBy: 'SASjs CLI test',
-  version: 1,
-  attributes: { reuseServerProcesses: true, runServerAs: 'me' },
-  creationTimeStamp: '',
-  modifiedTimeStamp: '',
-  modifiedBy: 'SASjs CLI test',
-  launchType: 'service',
-  environment: { autoExecLines: [''] },
-  launchContext: {
-    contextName: 'test'
-  }
-}
-
-const testNonExecutableContext = {
-  ...testExecutableContext,
-  name: 'testNonExecutableContext',
-  id: '2'
-}
+const context = { id: '1', name: 'One', attributes: { sysUserId: 'service' } }
 const logger = new Logger(LogLevel.Off)
+let sasjs: any
 
-describe('sasjs context edit', () => {
-  beforeEach(() => {
-    setupMocks()
-  })
-
-  it('should list the contexts available on the specified target server', async () => {
-    await list(target, sasjs, mockAuthConfig)
-
-    expect(sasjs.getExecutableContexts).toHaveBeenCalledWith(mockAuthConfig)
-    expect(sasjs.getComputeContexts).toHaveBeenCalledWith(
-      mockAuthConfig.access_token
-    )
-    expect(logger.success).toHaveBeenCalledWith(
-      `Accessible contexts:\n1. ${testExecutableContext.name}\n`
-    )
-    expect(logger.success).toHaveBeenCalledWith(
-      `Inaccessible contexts:\n1. ${testNonExecutableContext.name}\n`
-    )
-  })
-
-  it('should log and throw errors that occur when fetching executable contexts', async () => {
-    jest
-      .spyOn(sasjs, 'getExecutableContexts')
-      .mockImplementation(() => Promise.reject(new Error('Test Error')))
-
-    const err = await list(target, sasjs, mockAuthConfig).catch((e) => e)
-
-    expect(err).toBeInstanceOf(Error)
-    expect(err.message).toEqual('Test Error')
-    expect(process.logger.error).toHaveBeenCalledWith(
-      `Error listing contexts: `,
-      new Error('Test Error')
-    )
-    expect(sasjs.getComputeContexts).not.toHaveBeenCalled()
-  })
-
-  it('should log and throw errors that occur when fetching compute contexts', async () => {
-    jest
-      .spyOn(sasjs, 'getComputeContexts')
-      .mockImplementation(() => Promise.reject(new Error('Test Error')))
-
-    const err = await list(target, sasjs, mockAuthConfig).catch((e) => e)
-
-    expect(err).toBeInstanceOf(Error)
-    expect(err.message).toEqual('Test Error')
-    expect(process.logger.error).toHaveBeenCalledWith(
-      `Error listing contexts: `,
-      new Error('Test Error')
-    )
-    expect(process.logger.success).not.toHaveBeenCalled()
-  })
+beforeEach(() => {
+  process.logger = logger
+  jest.spyOn(logger, 'success').mockImplementation(() => {})
+  jest.spyOn(logger, 'error').mockImplementation(() => {})
+  jest.spyOn(logger, 'info').mockImplementation(() => {})
+  jest.spyOn(logger, 'warn').mockImplementation(() => {})
+  sasjs = {
+    getContextAccessResults: jest.fn(),
+    getExecutableContexts: jest.fn(),
+    getComputeContexts: jest.fn()
+  }
 })
 
-const setupMocks = () => {
-  process.logger = logger
+it('lists structured results without subtracting or accessing internals', async () => {
+  sasjs.getContextAccessResults.mockResolvedValue([
+    { status: 'accessible', context },
+    { status: 'inaccessible', context: { id: '2', name: 'Two' } }
+  ])
+  await list(target, sasjs, mockAuthConfig)
+  expect(sasjs.getContextAccessResults).toHaveBeenCalledWith(
+    mockAuthConfig,
+    expect.any(Function)
+  )
+  expect(sasjs.getExecutableContexts).not.toHaveBeenCalled()
+  expect(sasjs.getComputeContexts).not.toHaveBeenCalled()
+  expect(logger.success).toHaveBeenCalledWith('Accessible contexts:\n1. One\n')
+  expect(logger.success).toHaveBeenCalledWith(
+    'Inaccessible contexts:\n1. Two\n'
+  )
+})
 
-  jest.resetAllMocks()
+it.each([
+  [{ status: 'error', context, error: new Error('server-secret') }],
+  [
+    { status: 'accessible', context },
+    { status: 'error', context, error: 'server-secret' }
+  ],
+  [{ status: 'unknown', context }],
+  [{ status: 'accessible', context: null }],
+  [{ status: 'accessible', context: { id: '1' } }],
+  null
+])('fails closed for invalid structured results %#', async (result) => {
+  sasjs.getContextAccessResults.mockResolvedValue(result)
+  await expect(list(target, sasjs, mockAuthConfig)).rejects.toThrow(
+    'Error listing contexts.'
+  )
+  expect(logger.success).not.toHaveBeenCalled()
+  expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(
+    'server-secret'
+  )
+})
+
+it('sanitizes structured probe rejection', async () => {
+  sasjs.getContextAccessResults.mockRejectedValue(new Error('server-secret'))
+  await expect(list(target, sasjs, mockAuthConfig)).rejects.toThrow(
+    'Error listing contexts.'
+  )
+  expect(logger.success).not.toHaveBeenCalled()
+  expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(
+    'server-secret'
+  )
+})
+
+it('fails closed for legacy static user grant when structured probing is unavailable', async () => {
+  delete sasjs.getContextAccessResults
+  sasjs.getExecutableContexts.mockResolvedValue([context])
+  await expect(list(target, sasjs, mockAuthConfig)).rejects.toThrow(
+    'Error listing contexts.'
+  )
+  expect(sasjs.getExecutableContexts).not.toHaveBeenCalled()
+  expect(sasjs.getComputeContexts).not.toHaveBeenCalled()
+  expect(logger.success).not.toHaveBeenCalled()
+})
+
+it('never downgrades client credentials to the legacy probe', async () => {
+  delete sasjs.getContextAccessResults
+  await expect(
+    list(target, sasjs, {
+      ...mockAuthConfig,
+      grantType: 'client_credentials'
+    } as any)
+  ).rejects.toThrow('Error listing contexts.')
+  expect(sasjs.getExecutableContexts).not.toHaveBeenCalled()
+  expect(logger.success).not.toHaveBeenCalled()
+})
+
+it('fails safely if persistence of rotated tokens fails', async () => {
   jest
-    .spyOn(sasjs, 'getExecutableContexts')
-    .mockImplementation(() => Promise.resolve([testExecutableContext]))
-  jest
-    .spyOn(sasjs, 'getComputeContexts')
-    .mockImplementation(() =>
-      Promise.resolve([testExecutableContext, testNonExecutableContext])
-    )
-  jest.spyOn(logger, 'error')
-  jest.spyOn(logger, 'success')
-}
+    .spyOn(configUtils, 'persistTokensRefreshedByAdapter')
+    .mockReturnValue(async () => {
+      throw new Error('server-secret')
+    })
+  sasjs.getContextAccessResults.mockImplementation(
+    async (_auth: unknown, callback: Function) => {
+      await callback({ access_token: 'new', refresh_token: 'rotated' })
+      return [{ status: 'accessible', context }]
+    }
+  )
+  await expect(list(target, sasjs, mockAuthConfig)).rejects.toThrow(
+    'Error listing contexts.'
+  )
+  expect(logger.success).not.toHaveBeenCalled()
+  expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(
+    'server-secret'
+  )
+})

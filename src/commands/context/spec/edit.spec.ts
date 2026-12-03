@@ -56,10 +56,9 @@ describe('sasjs context edit', () => {
       testToken
     )
     expect(error).toBeInstanceOf(Error)
-    expect(error.message).toEqual('Test Error')
+    expect(error.message).toEqual('Error editing context.')
     expect(logger.error).toHaveBeenCalledWith(
-      'Error editing context: ',
-      new Error('Test Error')
+      'Error editing context. Check server permissions and connectivity.'
     )
   })
 })

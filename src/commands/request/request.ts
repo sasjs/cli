@@ -16,7 +16,8 @@ import {
   displayError,
   displaySuccess,
   getSASjs,
-  checkLog
+  checkLog,
+  persistTokensRefreshedByAdapter
 } from '../../utils'
 
 export async function runSasJob(
@@ -83,6 +84,10 @@ export async function runSasJob(
     }
 
     configJson.password = decodeFromBase64(configJson.password)
+  }
+
+  if (target.serverType === ServerType.SasViya) {
+    configJson.onTokensRefreshed = persistTokensRefreshedByAdapter(target)
   }
 
   const sasjs = getSASjs(target)
