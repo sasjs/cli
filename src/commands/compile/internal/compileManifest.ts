@@ -1,6 +1,6 @@
 import path from 'path'
 import { createHash } from 'crypto'
-import { readFile } from 'fs/promises'
+import { readFile, stat } from 'fs/promises'
 import {
   createFile,
   fileExists,
@@ -19,6 +19,7 @@ import {
   getTestTearDown
 } from '../../../utils/config'
 import { getAllFolders, SasFileType } from './getAllFolders'
+import { getWebAssetPaths } from '../../web/internal/webAssetPaths'
 
 /**
  * Hashes of the source files the last compile read, keyed by absolute path.
@@ -199,9 +200,14 @@ export const getManifestFolders = async (target: Target) => {
   const streamConfig = await getStreamConfig(target)
 
   if (streamConfig?.streamWeb && streamConfig.webSourcePath) {
-    folders.push(
-      getAbsolutePath(streamConfig.webSourcePath, process.projectDir)
-    )
+    for (const folder of getWebAssetPaths(streamConfig)) {
+      // Invalid extra paths must not be traversed as directories.
+      try {
+        if ((await stat(folder)).isDirectory()) folders.push(folder)
+      } catch (_) {
+        // Missing asset folders are handled by the web compiler.
+      }
+    }
   }
 
   const syncFolder = process.sasjsConfig?.syncFolder

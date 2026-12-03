@@ -13,6 +13,7 @@ import {
 import uniqBy from 'lodash.uniqby'
 import { getAssetPath } from './getAssetPath'
 import { generateAssetService } from './sas9'
+import { getWebAssetPaths, isWebAssetFile } from './webAssetPaths'
 
 export interface AssetPathMap {
   source: string
@@ -30,35 +31,28 @@ export interface AssetPathMap {
 export const createAssetServices = async (
   target: Target,
   destinationPath: string,
-  { webSourcePath, streamWebFolder, assetPaths }: StreamConfig
+  streamConfig: StreamConfig
 ): Promise<AssetPathMap[]> => {
   const assetPathMap: AssetPathMap[] = []
+  const { streamWebFolder } = streamConfig
 
-  await asyncForEach(
-    [path.join(process.projectDir, webSourcePath), ...(assetPaths ?? [])],
-    async (assetPath) => {
-      const fullAssetPath = path.isAbsolute(assetPath)
-        ? assetPath
-        : path.isAbsolute(webSourcePath)
-          ? path.join(webSourcePath, assetPath)
-          : path.join(process.projectDir, webSourcePath, assetPath)
-      const assetPathExists = await folderExists(fullAssetPath)
+  await asyncForEach(getWebAssetPaths(streamConfig), async (fullAssetPath) => {
+    const assetPathExists = await folderExists(fullAssetPath)
 
-      if (!assetPathExists) {
-        process.logger?.warn(
-          `Assets path '${fullAssetPath}' present in 'streamConfig' doesn't exist.`
-        )
-        return
-      }
-      const assetPathMapNested = await createAssetsServicesNested(
-        target,
-        streamWebFolder,
-        fullAssetPath,
-        destinationPath
+    if (!assetPathExists) {
+      process.logger?.warn(
+        `Assets path '${fullAssetPath}' present in 'streamConfig' doesn't exist.`
       )
-      assetPathMap.push(...assetPathMapNested)
+      return
     }
-  )
+    const assetPathMapNested = await createAssetsServicesNested(
+      target,
+      streamWebFolder,
+      fullAssetPath,
+      destinationPath
+    )
+    assetPathMap.push(...assetPathMapNested)
+  })
   return uniqBy(assetPathMap, 'source')
 }
 
@@ -81,11 +75,7 @@ const createAssetsServicesNested = async (
   const filePaths = await listFilesInFolder(fullAssetPath)
   await asyncForEach(filePaths, async (filePath) => {
     const fullFileName = path.basename(filePath)
-    const fileName = fullFileName.substring(0, fullFileName.lastIndexOf('.'))
-    const fileExtension = path
-      .basename(filePath)
-      .substring(fullFileName.lastIndexOf('.') + 1, fullFileName.length)
-    if (fileName && fileExtension) {
+    if (isWebAssetFile(fullFileName)) {
       const sourcePath = path.join(fullAssetPath, filePath)
       let assetServiceUrl: string
 

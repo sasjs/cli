@@ -115,6 +115,21 @@ describe('checkCompileStatus', () => {
     expect(result.message).not.toContain('Missing Services:')
   })
 
+  it('reports invalid stream configuration without calling it a missing output', async () => {
+    const previous = process.sasjsConfig
+    process.sasjsConfig = {
+      streamConfig: { streamWeb: true }
+    } as typeof process.sasjsConfig
+    try {
+      const result = await checkCompileStatus(target)
+      expect(result.compiled).toBe(false)
+      expect(result.message).toContain('Invalid stream configuration')
+      expect(result.message).not.toContain('Missing streamed web output')
+    } finally {
+      process.sasjsConfig = previous
+    }
+  })
+
   it('reports the files that changed since the last compile', async () => {
     jest
       .spyOn(compileManifestModule, 'getChangedFiles')
