@@ -1,5 +1,7 @@
 import path from 'path'
+import { stat, unlink } from 'fs/promises'
 import {
+  ServerType,
   Target,
   createFolder,
   readFile,
@@ -12,6 +14,7 @@ import { BuildConfig } from '@sasjs/utils/types/config'
 import {
   findTargetInConfiguration,
   getGlobalRcFile,
+  getLocalConfig,
   saveGlobalRcFile
 } from '../../../utils/config'
 import {
@@ -166,6 +169,312 @@ describe('sasjs compile', () => {
     expect(compileModule.copyFilesToBuildFolder).not.toHaveBeenCalled()
     expect(compileModule.compileJobsServicesTests).not.toHaveBeenCalled()
   })
+
+  it(
+    'should recompile when a web asset folder has been deleted from the build',
+    async () => {
+      // Deleting a build subfolder leaves the web sources unchanged.
+      const webSourcePath = 'web-src'
+      const streamWebFolder = 'webv'
+      const assetSubFolder = 'assets'
+      const webSourceFolder = path.join(process.projectDir, webSourcePath)
+
+      await createFile(
+        path.join(webSourceFolder, 'index.html'),
+        '<html><body><script src="/js/app.js"></script></body></html>'
+      )
+      await createFile(path.join(webSourceFolder, 'js', 'app.js'), '')
+      await createFile(
+        path.join(webSourceFolder, assetSubFolder, 'sub', 'thing.js'),
+        ''
+      )
+
+      await updateConfig({
+        streamConfig: {
+          assetPaths: [],
+          streamWeb: true,
+          streamWebFolder,
+          webSourcePath,
+          streamServiceName: undefined as any
+        }
+      })
+      await updateTarget({ streamConfig: undefined }, 'viya')
+      process.sasjsConfig = await getLocalConfig()
+
+      const webTarget = (await findTargetInConfiguration('viya')).target
+      const buildWebFolder = path.join(
+        process.sasjsConstants.buildDestinationFolder,
+        streamWebFolder
+      )
+      const copiedAsset = path.join(
+        buildWebFolder,
+        assetSubFolder,
+        'sub',
+        'thing.js'
+      )
+
+      await expect(compileModule.compile(webTarget)).toResolve()
+      await expect(fileExists(copiedAsset)).resolves.toBe(true)
+
+      // The step the report is about: the folder is removed from the build, not
+      // from the sources.
+      await deleteFolder(path.join(buildWebFolder, assetSubFolder))
+      await expect(
+        folderExists(path.join(buildWebFolder, assetSubFolder))
+      ).resolves.toBe(false)
+
+      await expect(compileModule.compile(webTarget)).toResolve()
+
+      await expect(
+        folderExists(path.join(buildWebFolder, assetSubFolder))
+      ).resolves.toBe(true)
+      await expect(fileExists(copiedAsset)).resolves.toBe(true)
+    },
+    2 * 60 * 1000
+  )
+
+  it(
+    'should rebuild when a file replaces an empty streamed asset folder',
+    async () => {
+      const source = path.join(process.projectDir, 'web-src')
+      await createFile(path.join(source, 'index.html'), '<html></html>')
+      await createFolder(path.join(source, 'empty'))
+      await updateConfig({
+        streamConfig: {
+          assetPaths: [],
+          streamWeb: true,
+          streamWebFolder: 'webv',
+          webSourcePath: 'web-src',
+          streamServiceName: 'start'
+        }
+      })
+      await updateTarget({ streamConfig: undefined }, 'viya')
+      process.sasjsConfig = await getLocalConfig()
+      const webTarget = (await findTargetInConfiguration('viya')).target
+      const destination = path.join(
+        process.sasjsConstants.buildDestinationFolder,
+        'webv',
+        'empty'
+      )
+      await compileModule.compile(webTarget)
+      await deleteFolder(destination)
+      await createFile(destination, 'not a folder')
+      await compileModule.compile(webTarget)
+      expect((await stat(destination)).isDirectory()).toBe(true)
+    },
+    2 * 60 * 1000
+  )
+
+  it(
+    'should rebuild when an extra asset path has become a file',
+    async () => {
+      const source = path.join(process.projectDir, 'web-src')
+      const extra = path.join(process.projectDir, 'extra-assets')
+      await createFile(path.join(source, 'index.html'), '<html></html>')
+      await createFile(path.join(extra, 'extra.css'), 'body{}')
+      await updateConfig({
+        streamConfig: {
+          assetPaths: [extra],
+          streamWeb: true,
+          streamWebFolder: 'webv',
+          webSourcePath: 'web-src',
+          streamServiceName: 'start'
+        }
+      })
+      await updateTarget({ streamConfig: undefined }, 'viya')
+      process.sasjsConfig = await getLocalConfig()
+      const webTarget = (await findTargetInConfiguration('viya')).target
+      await compileModule.compile(webTarget)
+      await deleteFolder(extra)
+      await createFile(extra, 'not a folder')
+      // A force compile must reach the web compiler, not fail in the skip check.
+      await expect(
+        compileModule.compile(webTarget, true)
+      ).resolves.toBeUndefined()
+    },
+    2 * 60 * 1000
+  )
+
+  it(
+    'restores deleted assets when webSourcePath is absolute',
+    async () => {
+      const source = path.join(process.projectDir, 'absolute-web-source')
+      const external = path.join(process.projectDir, 'external-assets')
+      await createFile(path.join(source, 'index.html'), '<html></html>')
+      await createFile(path.join(source, 'js', 'app.js'), 'app();')
+      await createFile(path.join(source, 'extra', 'theme.css'), 'body{}')
+      await createFile(path.join(external, 'other.css'), 'body{}')
+      await updateConfig({
+        streamConfig: {
+          assetPaths: ['extra', external],
+          streamWeb: true,
+          streamWebFolder: 'webv',
+          webSourcePath: source,
+          streamServiceName: 'start'
+        }
+      })
+      await updateTarget({ streamConfig: undefined }, 'viya')
+      process.sasjsConfig = await getLocalConfig()
+      const webTarget = (await findTargetInConfiguration('viya')).target
+      const destination = path.join(
+        process.sasjsConstants.buildDestinationFolder,
+        'webv'
+      )
+      const outputs = ['js/app.js', 'theme.css', 'other.css'].map((name) =>
+        path.join(destination, name)
+      )
+      await compileModule.compile(webTarget)
+      for (const output of outputs)
+        expect((await stat(output)).isFile()).toBe(true)
+      await deleteFolder(path.join(destination, 'js'))
+      await compileModule.compile(webTarget)
+      expect((await stat(outputs[0])).isFile()).toBe(true)
+    },
+    2 * 60 * 1000
+  )
+
+  it(
+    'recompiles when a file in an external asset path changes',
+    async () => {
+      const source = path.join(process.projectDir, 'web-src')
+      const extra = path.join(process.projectDir, 'external-assets')
+      await createFile(path.join(source, 'index.html'), '<html></html>')
+      await createFile(path.join(extra, 'theme.css'), 'before')
+      await updateConfig({
+        streamConfig: {
+          assetPaths: [extra],
+          streamWeb: true,
+          streamWebFolder: 'webv',
+          webSourcePath: 'web-src',
+          streamServiceName: 'start'
+        }
+      })
+      await updateTarget({ streamConfig: undefined }, 'viya')
+      process.sasjsConfig = await getLocalConfig()
+      const webTarget = (await findTargetInConfiguration('viya')).target
+      const output = path.join(
+        process.sasjsConstants.buildDestinationFolder,
+        'webv',
+        'theme.css'
+      )
+      await compileModule.compile(webTarget)
+      expect(await readFile(output)).toEqual('before')
+      await createFile(path.join(extra, 'theme.css'), 'after')
+      await compileModule.compile(webTarget)
+      expect(await readFile(output)).toEqual('after')
+    },
+    2 * 60 * 1000
+  )
+
+  const streamedWebCases = [
+    {
+      serverType: ServerType.Sas9,
+      extension: 'sas',
+      assetSuffix: '-js.sas',
+      extraSuffix: '-css.sas'
+    },
+    {
+      serverType: ServerType.SasViya,
+      extension: 'html',
+      assetSuffix: '.js',
+      extraSuffix: '.css'
+    },
+    {
+      serverType: ServerType.Sasjs,
+      extension: 'html',
+      assetSuffix: '.js',
+      extraSuffix: '.css'
+    }
+  ]
+
+  describe.each(streamedWebCases)(
+    'streamed web incremental compile for $serverType',
+    ({ serverType, extension, assetSuffix, extraSuffix }) => {
+      it.each(['nested asset', 'entry page', 'extra asset'])(
+        'restores a deleted %s and skips unchanged builds',
+        async (missingOutput) => {
+          const webSourcePath = 'web-src'
+          const streamWebFolder = 'custom-web'
+          const streamServiceName = 'custom-entry'
+          const webSourceFolder = path.join(process.projectDir, webSourcePath)
+          const extraAssetFolder = path.join(process.projectDir, 'extra-assets')
+          await createFile(
+            path.join(webSourceFolder, 'index.html'),
+            '<html><body><script src="js/app.js"></script></body></html>'
+          )
+          await createFile(path.join(webSourceFolder, 'js', 'app.js'), 'app();')
+          await createFile(
+            path.join(webSourceFolder, 'assets', 'sub', 'thing.js'),
+            'nestedAsset();'
+          )
+          await createFile(
+            path.join(extraAssetFolder, 'shared', 'deep', 'font.css'),
+            'body { color: red; }'
+          )
+          await updateConfig({
+            streamConfig: {
+              assetPaths: [extraAssetFolder],
+              streamWeb: true,
+              streamWebFolder,
+              webSourcePath,
+              streamServiceName
+            }
+          })
+          await updateTarget({ streamConfig: undefined }, 'viya')
+          process.sasjsConfig = await getLocalConfig()
+          const viyaTarget = (await findTargetInConfiguration('viya')).target
+          const webTarget = new Target({ ...viyaTarget.toJson(), serverType })
+          const buildFolder = process.sasjsConstants.buildDestinationFolder
+          const outputs: Record<string, string> = {
+            'nested asset': path.join(
+              buildFolder,
+              streamWebFolder,
+              'assets',
+              'sub',
+              `thing${assetSuffix}`
+            ),
+            'entry page': path.join(
+              buildFolder,
+              `${streamServiceName}.${extension}`
+            ),
+            'extra asset': path.join(
+              buildFolder,
+              streamWebFolder,
+              'shared',
+              'deep',
+              `font${extraSuffix}`
+            )
+          }
+          const missingPath = outputs[missingOutput]
+          const sentinel = path.join(buildFolder, 'unchanged-build-marker')
+
+          await expect(compileModule.compile(webTarget)).toResolve()
+          for (const output of Object.values(outputs)) {
+            await expect(fileExists(output)).resolves.toBe(true)
+          }
+          const original = await readFile(missingPath)
+          expect(original.length).toBeGreaterThan(0)
+
+          // A marker outside the expected outputs must not trigger a rebuild.
+          await createFile(sentinel, 'keep')
+          await expect(compileModule.compile(webTarget)).toResolve()
+          await expect(fileExists(sentinel)).resolves.toBe(true)
+
+          await unlink(missingPath)
+          await expect(fileExists(missingPath)).resolves.toBe(false)
+          await expect(compileModule.compile(webTarget)).toResolve()
+          await expect(fileExists(missingPath)).resolves.toBe(true)
+          expect(await readFile(missingPath)).toEqual(original)
+          await expect(fileExists(sentinel)).resolves.toBe(false)
+
+          await createFile(sentinel, 'keep')
+          await expect(compileModule.compile(webTarget)).toResolve()
+          await expect(fileExists(sentinel)).resolves.toBe(true)
+        },
+        2 * 60 * 1000
+      )
+    }
+  )
 
   it('should fail to compile if testSetUp is present and test file compilation failed', async () => {
     const testSetUpFile = 'WRONG.sas'

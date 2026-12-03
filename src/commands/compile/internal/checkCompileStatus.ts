@@ -1,4 +1,5 @@
 import { Target, asyncForEach, folderExists } from '@sasjs/utils'
+import { checkWebOutputs } from './checkWebOutputs'
 import {
   compareFolders,
   getChangedFiles,
@@ -60,6 +61,11 @@ export async function checkCompileStatus(
       compiled: false,
       message: `Changed since the last compile: ${changedFiles.join(', ')}`
     }
+  }
+
+  const missingWebOutput = await checkWebOutputs(target)
+  if (missingWebOutput) {
+    return { compiled: false, message: missingWebOutput }
   }
 
   return {
