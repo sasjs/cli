@@ -1,8 +1,28 @@
 import path from 'path'
+import { readFile } from 'fs/promises'
 import { getNodeModulePath } from './utils'
 import { Configuration, getAbsolutePath, Target } from '@sasjs/utils'
 
 export const contextName = 'sasjs cli compute context'
+
+/** Warn only at compile/build boundaries, not for unrelated target commands. */
+export const warnCoreFallback = async () => {
+  const constants = process.sasjsConstants
+  if (!constants?.macroCoreIsFallback || !constants.macroCorePath) return
+  const { macroCorePath } = constants
+  let version = 'unknown'
+  try {
+    const metadata = JSON.parse(
+      await readFile(path.join(macroCorePath, 'package.json'), 'utf8')
+    )
+    if (typeof metadata.version === 'string') version = metadata.version
+  } catch (_) {
+    // The resolved folder may have disappeared; still identify the fallback.
+  }
+  process.logger?.warn(
+    `No project @sasjs/core found. Using CLI fallback ${macroCorePath} (version ${version}). Run npm install @sasjs/core to use a project dependency.`
+  )
+}
 
 export const setConstants = async (
   isLocal: boolean = true,
@@ -55,8 +75,10 @@ export const setConstants = async (
     macroCorePath = await getNodeModulePath('@sasjs/core', process.projectDir)
   }
 
+  let macroCoreIsFallback = false
   if (macroCorePath === '') {
     macroCorePath = await getNodeModulePath('@sasjs/core')
+    macroCoreIsFallback = !!macroCorePath && isLocal
   }
 
   const buildDestinationResultsFolder = getAbsolutePath(
@@ -90,6 +112,7 @@ export const setConstants = async (
     buildDestinationResultsLogsFolder,
     buildDestinationTestFolder,
     macroCorePath,
+    macroCoreIsFallback,
     contextName,
     sas9CredentialsError,
     invalidSasError,

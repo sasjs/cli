@@ -21,6 +21,7 @@ import {
   ServicePackSASjs
 } from '@sasjs/utils/types'
 import { compressAndSave } from '../../utils/compressAndSave'
+import { warnCoreFallback } from '../../utils/setConstants'
 import { getMacroFolders, getStreamConfig } from '../../utils/config'
 import {
   COMPILE_MANIFEST_NAME,
@@ -39,6 +40,7 @@ import { buildMockSite } from './internal/mockSite/mockSite'
 export { getWebServiceScriptInvocation } from './internal/webServiceInvocation'
 
 export async function build(target: Target) {
+  await warnCoreFallback()
   const { macroCorePath } = process.sasjsConstants
 
   if (macroCorePath === '') {

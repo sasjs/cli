@@ -1,6 +1,6 @@
 import path from 'path'
 import { createHash } from 'crypto'
-import { readFile, stat } from 'fs/promises'
+import { readFile, realpath, stat } from 'fs/promises'
 import {
   createFile,
   fileExists,
@@ -31,6 +31,20 @@ import { getWebAssetPaths } from '../../web/internal/webAssetPaths'
  * makes "the source changed" detectable without the reader passing a force flag.
  */
 export type CompileManifest = Record<string, string>
+
+const CORE_IDENTITY_KEY = '\u0000sasjs-core-identity'
+
+/** Include the configured and physical paths, even for non-package overrides. */
+export const getCoreIdentity = async () => {
+  const selected = process.sasjsConstants?.macroCorePath
+  if (!selected) return ''
+  const absolute = path.resolve(selected)
+  try {
+    return JSON.stringify([absolute, await realpath(absolute)])
+  } catch (_) {
+    return JSON.stringify([absolute, null])
+  }
+}
 
 /**
  * The file, at the root of the build, recording what the last compile wrote.
@@ -89,7 +103,9 @@ export const writeCompileManifest = async (
   folders: string[],
   stampFiles: string[] = []
 ) => {
-  const manifest: CompileManifest = {}
+  const manifest: CompileManifest = {
+    [CORE_IDENTITY_KEY]: await getCoreIdentity()
+  }
 
   for (const folder of folders) {
     for (const relativePath of await listSourceFiles(folder)) {
@@ -141,7 +157,9 @@ export const getChangedFiles = async (
     return ['no compile manifest - the project has not been compiled here']
 
   // The current state of everything the compile reads, keyed the same way.
-  const current: Record<string, string | undefined> = {}
+  const current: Record<string, string | undefined> = {
+    [CORE_IDENTITY_KEY]: await getCoreIdentity()
+  }
 
   for (const folder of folders) {
     for (const relativePath of await listSourceFiles(folder)) {
@@ -158,7 +176,8 @@ export const getChangedFiles = async (
   const changed: string[] = []
 
   for (const [key, hash] of Object.entries(current)) {
-    if (hash && manifest[key] !== hash) changed.push(key)
+    if (hash !== undefined && manifest[key] !== hash)
+      changed.push(key === CORE_IDENTITY_KEY ? 'resolved @sasjs/core' : key)
   }
 
   // A source the compile read last time and cannot see now is a change too:
@@ -186,14 +205,14 @@ export const getManifestFolders = async (target: Target) => {
     ...(await getProgramFolders(target))
   ]
 
-  // A macro core installed under node_modules is a dependency: the version in
-  // its package.json is the cheap signal for a bump (see getManifestStamps).
-  // A core kept inside the project is source, so its files are hashed.
+  // An installed package is tracked by its metadata; non-package overrides and
+  // source checkouts are hashed, including when they live under node_modules.
   const macroCorePath = process.sasjsConstants?.macroCorePath
 
   if (
     macroCorePath &&
-    !macroCorePath.includes(`${path.sep}node_modules${path.sep}`)
+    (!macroCorePath.includes(`${path.sep}node_modules${path.sep}`) ||
+      !(await fileExists(path.join(macroCorePath, 'package.json'))))
   )
     folders.push(macroCorePath)
 
@@ -226,23 +245,32 @@ export const getManifestFolders = async (target: Target) => {
 /**
  * Individual files whose change invalidates the whole build.
  *
- * The test programs are not inside a service folder, and the dependency
- * manifests are the record of which @sasjs/core a build used: a core bump
- * arrives as an install, so the version in `node_modules/@sasjs/core` and the
- * lockfile are the signals - walking every macro of the library would cost
- * more than it catches.
+ * The test programs are not inside a service folder. For an installed core,
+ * the resolved package.json records its location and version without walking
+ * every macro of the dependency on each compile.
  */
 export const getManifestStamps = async (target: Target) => {
+  // Track the package actually selected by resolution, including the CLI's
+  // fallback or a hoisted dependency. Its path is part of the manifest key.
+  const macroCorePath = process.sasjsConstants?.macroCorePath
+  // Include both the selected path and its physical target. This catches a
+  // symlink switched between two copies with the same package version.
+  const coreStamp = macroCorePath
+    ? path.resolve(macroCorePath, 'package.json')
+    : undefined
+  let realCoreStamp: string | undefined
+  if (coreStamp) {
+    try {
+      realCoreStamp = await realpath(coreStamp)
+    } catch (_) {
+      // A missing target removes its old stamp and invalidates the manifest.
+    }
+  }
   const stamps: (string | undefined)[] = [
     path.join(process.projectDir, 'package.json'),
     path.join(process.projectDir, 'package-lock.json'),
-    path.join(
-      process.projectDir,
-      'node_modules',
-      '@sasjs',
-      'core',
-      'package.json'
-    ),
+    coreStamp,
+    realCoreStamp,
     // test programs are configured relative to the project root
     ...[await getTestSetUp(target), await getTestTearDown(target)].map(
       (stamp) => (stamp ? getAbsolutePath(stamp, process.projectDir) : '')

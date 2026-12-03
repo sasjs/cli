@@ -1,5 +1,5 @@
 import path from 'path'
-import { symlink } from 'fs/promises'
+import { symlink, unlink } from 'fs/promises'
 import {
   createFile,
   createFolder,
@@ -13,6 +13,7 @@ import {
   getChangedFiles,
   getManifestFolders,
   getManifestPath,
+  getManifestStamps,
   readCompileManifest,
   writeCompileManifest
 } from '../internal'
@@ -43,7 +44,7 @@ describe('compile manifest', () => {
 
     const manifest = await readCompileManifest()
     expect(manifest).not.toBeNull()
-    expect(Object.keys(manifest!)).toHaveLength(1)
+    expect(Object.keys(manifest!)).toHaveLength(2)
 
     await expect(getChangedFiles([folderPath])).resolves.toEqual([])
   })
@@ -118,6 +119,69 @@ describe('compile manifest', () => {
 
     expect(changed).toHaveLength(1)
     expect(changed[0]).toContain('no compile manifest')
+  })
+
+  it('detects a symlink retargeted to an identical-version core', async () => {
+    const previousCore = process.sasjsConstants.macroCorePath
+    const previousProject = process.projectDir
+    process.projectDir = folderPath
+    const first = path.join(folderPath, 'first')
+    const second = path.join(folderPath, 'second')
+    const link = path.join(folderPath, 'node_modules', '@sasjs', 'core')
+    const target = { name: 'linked-core' } as unknown as Parameters<
+      typeof getManifestStamps
+    >[0]
+    try {
+      await createFolder(first)
+      await createFolder(second)
+      await createFolder(path.dirname(link))
+      await createFile(path.join(first, 'package.json'), '{"version":"8.0.1"}')
+      await createFile(path.join(second, 'package.json'), '{"version":"8.0.1"}')
+      await symlink(first, link, 'dir')
+      process.sasjsConstants.macroCorePath = link
+      await writeCompileManifest([], await getManifestStamps(target))
+      expect(
+        await getChangedFiles([], await getManifestStamps(target))
+      ).toEqual([])
+      await unlink(link)
+      await symlink(second, link, 'dir')
+      expect(
+        (await getChangedFiles([], await getManifestStamps(target))).length
+      ).toBeGreaterThan(0)
+    } finally {
+      process.sasjsConstants.macroCorePath = previousCore
+      process.projectDir = previousProject
+    }
+  })
+
+  it('tracks non-package core overrides beneath node_modules', async () => {
+    const previous = process.sasjsConstants.macroCorePath
+    const first = path.join(folderPath, 'node_modules', 'first')
+    const second = path.join(folderPath, 'node_modules', 'second')
+    const target = { name: 'override' } as unknown as Parameters<
+      typeof getManifestFolders
+    >[0]
+    try {
+      await createFolder(first)
+      await createFolder(second)
+      await createFile(path.join(first, 'macro.sas'), 'first')
+      await createFile(path.join(second, 'macro.sas'), 'second')
+      process.sasjsConstants.macroCorePath = first
+      const folders = await getManifestFolders(target)
+      expect(folders).toContain(first)
+      await writeCompileManifest(folders)
+      await createFile(path.join(first, 'macro.sas'), 'edited')
+      expect(await getChangedFiles(await getManifestFolders(target))).toContain(
+        path.join(first, 'macro.sas')
+      )
+      await writeCompileManifest(await getManifestFolders(target))
+      process.sasjsConstants.macroCorePath = second
+      expect(await getChangedFiles(await getManifestFolders(target))).toContain(
+        'resolved @sasjs/core'
+      )
+    } finally {
+      process.sasjsConstants.macroCorePath = previous
+    }
   })
 
   it('hashes a macro core that lives inside the project', async () => {
