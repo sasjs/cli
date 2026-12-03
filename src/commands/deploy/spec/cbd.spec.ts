@@ -38,8 +38,10 @@ const listFiles = (folderPath: string): string[] =>
 describe('sasjs cbd with server type SASJS', () => {
   let target: Target
   let appName: string
+  let previousLogger: typeof process.logger
 
   beforeEach(async () => {
+    previousLogger = process.logger
     appName = `cli-tests-cbd-sasjs-server-${generateUniqueTimestamp()}`
 
     await createTestMinimalApp(__dirname, appName)
@@ -48,8 +50,26 @@ describe('sasjs cbd with server type SASJS', () => {
 
   afterEach(async () => {
     await removeTestApp(__dirname, appName)
+    process.logger = previousLogger
 
     jest.resetAllMocks()
+  })
+
+  it('warns when build is invoked without a preceding compile', async () => {
+    process.sasjsConstants.macroCoreIsFallback = true
+    const warn = jest.fn()
+    process.logger = {
+      warn,
+      info: jest.fn(),
+      error: jest.fn(),
+      debug: jest.fn(),
+      success: jest.fn()
+    } as unknown as typeof process.logger
+
+    await expect(build(target)).rejects.toThrow('does not exist')
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('No project @sasjs/core found')
+    )
   })
 
   it(`should deploy compile and build to sasjs/server`, async () => {
@@ -94,9 +114,31 @@ describe('sasjs cbd with server type SASJS', () => {
       TargetScope.Local
     )
 
-    await compile(customTarget)
+    // Exercise the same fallback at both boundaries in the cbd process.
+    process.sasjsConstants.macroCoreIsFallback = true
+    const warn = jest.fn()
+    process.logger = {
+      warn,
+      debug: jest.fn(),
+      info: jest.fn(),
+      error: jest.fn(),
+      success: jest.fn()
+    } as unknown as typeof process.logger
 
-    await expect(build(customTarget)).toResolve()
+    await compile(customTarget)
+    expect(
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes('No project @sasjs/core found')
+      )
+    ).toHaveLength(1)
+
+    await build(customTarget)
+
+    expect(
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes('No project @sasjs/core found')
+      )
+    ).toHaveLength(1)
 
     await deploy(customTarget, true)
 

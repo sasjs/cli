@@ -1,6 +1,6 @@
 import { Configuration } from '@sasjs/utils'
 import path from 'path'
-import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises'
+import { mkdtemp, mkdir, rm, symlink, unlink, writeFile } from 'fs/promises'
 import os from 'os'
 import * as configUtils from '../config'
 import { setConstants, warnCoreFallback } from '../setConstants'
@@ -159,6 +159,55 @@ describe('setConstants', () => {
     } finally {
       process.logger = previousLogger
       process.projectDir = previousProjectDir
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('warns on a later fallback and again when its identity changes', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sasjs-warning-'))
+    const first = path.join(dir, 'first')
+    const second = path.join(dir, 'second')
+    const selected = path.join(dir, 'core')
+    const previousLogger = process.logger
+    const previousProjectDir = process.projectDir
+    const previousConstants = process.sasjsConstants
+    const warn = jest.fn()
+    process.logger = { warn } as unknown as typeof process.logger
+    try {
+      await mkdir(first)
+      await mkdir(second)
+      await writeFile(path.join(first, 'package.json'), '{"version":"1"}')
+      await writeFile(path.join(second, 'package.json'), '{"version":"1"}')
+      await symlink(first, selected, 'dir')
+      process.projectDir = dir
+      process.sasjsConstants = {
+        ...previousConstants,
+        macroCorePath: selected,
+        macroCoreIsFallback: false
+      }
+      await warnCoreFallback()
+      expect(warn).not.toHaveBeenCalled()
+      process.sasjsConstants.macroCoreIsFallback = true
+      process.logger = undefined as unknown as typeof process.logger
+      await warnCoreFallback()
+      process.logger = { warn } as unknown as typeof process.logger
+      await Promise.all([warnCoreFallback(), warnCoreFallback()])
+      expect(warn).toHaveBeenCalledTimes(1)
+      await writeFile(path.join(first, 'package.json'), '{"version":"2"}')
+      await warnCoreFallback()
+      expect(warn).toHaveBeenCalledTimes(2)
+      await unlink(selected)
+      await symlink(second, selected, 'dir')
+      await writeFile(path.join(second, 'package.json'), '{"version":"2"}')
+      await warnCoreFallback()
+      expect(warn).toHaveBeenCalledTimes(3)
+      process.projectDir = path.join(dir, 'another-project')
+      await warnCoreFallback()
+      expect(warn).toHaveBeenCalledTimes(4)
+    } finally {
+      process.logger = previousLogger
+      process.projectDir = previousProjectDir
+      process.sasjsConstants = previousConstants
       await rm(dir, { recursive: true, force: true })
     }
   })
