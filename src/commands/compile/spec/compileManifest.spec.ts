@@ -1,4 +1,5 @@
 import path from 'path'
+import { createHash } from 'crypto'
 import { symlink, unlink } from 'fs/promises'
 import {
   createFile,
@@ -11,6 +12,7 @@ import { setConstants } from '../../../utils'
 import { generateUniqueTimestamp } from '../../../utils/test'
 import {
   getChangedFiles,
+  getCoreIdentity,
   getManifestFolders,
   getManifestPath,
   getManifestStamps,
@@ -44,7 +46,12 @@ describe('compile manifest', () => {
 
     const manifest = await readCompileManifest()
     expect(manifest).not.toBeNull()
-    expect(Object.keys(manifest!)).toHaveLength(2)
+    expect(manifest).toMatchObject({
+      [path.join(folderPath, 'service.sas')]: createHash('md5')
+        .update('%put hello;')
+        .digest('hex'),
+      ['\u0000sasjs-core-identity']: await getCoreIdentity()
+    })
 
     await expect(getChangedFiles([folderPath])).resolves.toEqual([])
   })
