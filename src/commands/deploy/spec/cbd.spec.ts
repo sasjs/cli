@@ -37,13 +37,13 @@ const listFiles = (folderPath: string): string[] =>
 
 // Setup replaces the constants object and cleanup clears it. Check isolation
 // from outside that fixture, then restore whatever state the suite inherited.
-let previousConstants: typeof process.sasjsConstants
+let previousInheritedConstants: typeof process.sasjsConstants
 let sentinelConstants: typeof process.sasjsConstants
 
 beforeEach(() => {
-  previousConstants = process.sasjsConstants
+  previousInheritedConstants = process.sasjsConstants
   sentinelConstants = {
-    ...previousConstants,
+    ...previousInheritedConstants,
     macroCoreIsFallback: false
   }
   process.sasjsConstants = sentinelConstants
@@ -54,7 +54,7 @@ afterEach(() => {
     expect(process.sasjsConstants).toBe(sentinelConstants)
     expect(process.sasjsConstants.macroCoreIsFallback).toBe(false)
   } finally {
-    process.sasjsConstants = previousConstants
+    process.sasjsConstants = previousInheritedConstants
   }
 })
 
@@ -62,11 +62,11 @@ describe('sasjs cbd with server type SASJS', () => {
   let target: Target
   let appName: string
   let previousLogger: typeof process.logger
-  let previousConstants: typeof process.sasjsConstants
+  let previousFixtureConstants: typeof process.sasjsConstants
 
   beforeEach(async () => {
     previousLogger = process.logger
-    previousConstants = process.sasjsConstants
+    previousFixtureConstants = process.sasjsConstants
     appName = `cli-tests-cbd-sasjs-server-${generateUniqueTimestamp()}`
 
     await createTestMinimalApp(__dirname, appName)
@@ -77,7 +77,7 @@ describe('sasjs cbd with server type SASJS', () => {
     try {
       await removeTestApp(__dirname, appName)
     } finally {
-      process.sasjsConstants = previousConstants
+      process.sasjsConstants = previousFixtureConstants
       process.logger = previousLogger
       jest.resetAllMocks()
     }
