@@ -1,16 +1,28 @@
 import path from 'path'
-import { readFile } from 'fs/promises'
+import { readFile, realpath } from 'fs/promises'
 import { getNodeModulePath } from './utils'
 import { Configuration, getAbsolutePath, Target } from '@sasjs/utils'
 
 export const contextName = 'sasjs cli compute context'
 
+// Dedupe identical warnings within a process, not across separate CLI runs.
+const warnedFallbacks = new Set<string>()
+
 /** Warn only at compile/build boundaries, not for unrelated target commands. */
 export const warnCoreFallback = async () => {
   const constants = process.sasjsConstants
-  if (!constants?.macroCoreIsFallback || !constants.macroCorePath) return
+  const logger = process.logger
+  if (!constants?.macroCoreIsFallback || !constants.macroCorePath || !logger)
+    return
   const { macroCorePath } = constants
+  const projectDir = process.projectDir
   let version = 'unknown'
+  let physicalPath = macroCorePath
+  try {
+    physicalPath = await realpath(macroCorePath)
+  } catch (_) {
+    // Keep the selected path if the folder cannot be resolved.
+  }
   try {
     const metadata = JSON.parse(
       await readFile(path.join(macroCorePath, 'package.json'), 'utf8')
@@ -19,9 +31,17 @@ export const warnCoreFallback = async () => {
   } catch (_) {
     // The resolved folder may have disappeared; still identify the fallback.
   }
-  process.logger?.warn(
+  const identity = JSON.stringify([
+    projectDir,
+    macroCorePath,
+    physicalPath,
+    version
+  ])
+  if (warnedFallbacks.has(identity)) return
+  logger.warn(
     `No project @sasjs/core found. Using CLI fallback ${macroCorePath} (version ${version}). Run npm install @sasjs/core to use a project dependency.`
   )
+  warnedFallbacks.add(identity)
 }
 
 export const setConstants = async (
