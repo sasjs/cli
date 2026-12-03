@@ -10,6 +10,7 @@ export interface Constants {
   buildDestinationResultsLogsFolder: string
   buildDestinationTestFolder: string
   macroCorePath: string
+  macroCoreIsFallback?: boolean
   contextName: string
   sas9CredentialsError: string
   invalidSasError: string

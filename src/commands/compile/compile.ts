@@ -21,6 +21,7 @@ import {
   getTestTearDown
 } from '../../utils/config'
 import { isSasFile } from '../../utils/file'
+import { warnCoreFallback } from '../../utils/setConstants'
 import { createWebAppServices } from '../web/web'
 import * as compileModule from './compile'
 import {
@@ -41,6 +42,7 @@ import {
 } from './internal'
 
 export async function compile(target: Target, forceCompile = false) {
+  await warnCoreFallback()
   const result = await checkCompileStatus(target, ['tests'])
 
   // no need to compile again

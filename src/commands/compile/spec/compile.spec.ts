@@ -1,5 +1,5 @@
 import path from 'path'
-import { stat, unlink } from 'fs/promises'
+import { cp, stat, unlink } from 'fs/promises'
 import {
   ServerType,
   Target,
@@ -8,7 +8,9 @@ import {
   fileExists,
   deleteFolder,
   createFile,
-  folderExists
+  folderExists,
+  Logger,
+  LogLevel
 } from '@sasjs/utils'
 import { BuildConfig } from '@sasjs/utils/types/config'
 import {
@@ -29,6 +31,7 @@ import {
 } from '../../../utils/test'
 import * as compileModule from '../compile'
 import { compileSingleFile } from '../compileSingleFile'
+import { build } from '../../build/build'
 import * as compileFile from '../internal/compileFile'
 import { setConstants } from '../../../utils'
 import { CompileCommand } from '../compileCommand'
@@ -88,6 +91,25 @@ describe('sasjs compile', () => {
     await expect(folderExists(wrongSasjsBuildFolder)).resolves.toEqual(false)
     await expect(folderExists(correctSasjsBuildFolder)).resolves.toEqual(true)
     await expect(fileExists(correctBuildFile)).resolves.toEqual(true)
+  })
+
+  it('warns at compile, not during target setup', async () => {
+    const old = process.sasjsConstants.macroCoreIsFallback
+    const previousLogger = process.logger
+    process.logger = new Logger(LogLevel.Off)
+    const warn = jest.spyOn(process.logger, 'warn')
+    process.sasjsConstants.macroCoreIsFallback = true
+    try {
+      await compileModule.compile(target)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('CLI fallback'))
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(process.sasjsConstants.macroCorePath)
+      )
+    } finally {
+      process.sasjsConstants.macroCoreIsFallback = old
+      warn.mockRestore()
+      process.logger = previousLogger
+    }
   })
 
   it('should compile an uncompiled project', async () => {
@@ -475,6 +497,131 @@ describe('sasjs compile', () => {
       )
     }
   )
+
+  it('recompiles and replaces the packed macro when the resolved core changes', async () => {
+    // Both copies are present before the first compile. In particular, the
+    // project package stamp cannot itself reveal which core was selected.
+    const fallbackCore = path.join(
+      process.projectDir,
+      'fallback',
+      'node_modules',
+      '@sasjs',
+      'core'
+    )
+    const projectCore = path.join(
+      process.projectDir,
+      'node_modules',
+      '@sasjs',
+      'core'
+    )
+    const service = path.join(
+      process.projectDir,
+      'sasjs',
+      'services',
+      'admin',
+      'coretest.sas'
+    )
+    const output = path.join(
+      process.sasjsConstants.buildDestinationServicesFolder,
+      'admin',
+      'coretest.sas'
+    )
+    const previousCore = process.sasjsConstants.macroCorePath
+    const macro = (label: string) =>
+      `%macro mf_coretest(); %put ${label}; %mend;`
+
+    try {
+      for (const [core, label] of [
+        [fallbackCore, 'FALLBACK'],
+        [projectCore, 'PROJECT']
+      ]) {
+        await cp(previousCore, core, { recursive: true })
+        await createFile(
+          path.join(core, 'package.json'),
+          JSON.stringify({ version: '8.0.1' })
+        )
+        await createFile(
+          path.join(core, 'base', 'mf_coretest.sas'),
+          macro(label)
+        )
+      }
+      await createFile(
+        service,
+        '/**\n  @file\n  @brief test\n  <h4> SAS Macros </h4>\n  @li mf_coretest.sas\n**/\n%mf_coretest()'
+      )
+      process.sasjsConstants.macroCorePath = fallbackCore
+      await compileModule.compile(target)
+      expect(await readFile(output)).toContain('FALLBACK')
+      jest.mocked(compileModule.copyFilesToBuildFolder).mockClear()
+
+      process.sasjsConstants.macroCorePath = projectCore
+      await compileModule.compile(target)
+      expect(compileModule.copyFilesToBuildFolder).toHaveBeenCalled()
+      expect(await readFile(output)).toContain('PROJECT')
+      expect(await readFile(output)).not.toContain('FALLBACK')
+      await build(target)
+      const pack = await readFile(
+        path.join(
+          process.sasjsConstants.buildDestinationFolder,
+          target.buildConfig?.buildOutputFileName ?? `${target.name}.sas`
+        )
+      )
+      expect(pack).toContain('PROJECT')
+      expect(pack).not.toContain('FALLBACK')
+    } finally {
+      process.sasjsConstants.macroCorePath = previousCore
+    }
+  })
+
+  it('recompiles when the selected core package version changes in place', async () => {
+    const previousCore = process.sasjsConstants.macroCorePath
+    const core = path.join(
+      process.projectDir,
+      'fallback',
+      'node_modules',
+      '@sasjs',
+      'core'
+    )
+    const packageJson = path.join(core, 'package.json')
+    const service = path.join(
+      process.projectDir,
+      'sasjs',
+      'services',
+      'admin',
+      'coretest.sas'
+    )
+    const output = path.join(
+      process.sasjsConstants.buildDestinationServicesFolder,
+      'admin',
+      'coretest.sas'
+    )
+    try {
+      await cp(previousCore, core, { recursive: true })
+      await createFile(packageJson, JSON.stringify({ version: '8.0.1' }))
+      await createFile(
+        path.join(core, 'base', 'mf_coretest.sas'),
+        '%macro mf_coretest(); %put FIRST; %mend;'
+      )
+      await createFile(
+        service,
+        '/**\n  @file\n  @brief test\n  <h4> SAS Macros </h4>\n  @li mf_coretest.sas\n**/\n%mf_coretest()'
+      )
+      process.sasjsConstants.macroCorePath = core
+      await compileModule.compile(target)
+      expect(await readFile(output)).toContain('FIRST')
+      jest.mocked(compileModule.copyFilesToBuildFolder).mockClear()
+      await createFile(packageJson, JSON.stringify({ version: '8.0.2' }))
+      await createFile(
+        path.join(core, 'base', 'mf_coretest.sas'),
+        '%macro mf_coretest(); %put SECOND; %mend;'
+      )
+      await compileModule.compile(target)
+      expect(compileModule.copyFilesToBuildFolder).toHaveBeenCalled()
+      expect(await readFile(output)).toContain('SECOND')
+    } finally {
+      process.sasjsConstants.macroCorePath = previousCore
+    }
+  })
 
   it('should fail to compile if testSetUp is present and test file compilation failed', async () => {
     const testSetUpFile = 'WRONG.sas'

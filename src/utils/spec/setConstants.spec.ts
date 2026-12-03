@@ -1,7 +1,9 @@
 import { Configuration } from '@sasjs/utils'
 import path from 'path'
+import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises'
+import os from 'os'
 import * as configUtils from '../config'
-import { setConstants } from '../setConstants'
+import { setConstants, warnCoreFallback } from '../setConstants'
 import * as fileModule from '@sasjs/utils/file'
 import * as utils from '../utils'
 
@@ -128,6 +130,39 @@ describe('setConstants', () => {
     expect(getNodeModulePathSpy).toHaveBeenCalledTimes(0)
   })
 
+  test('warns with the fallback path and version only when no project core is found', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sasjs-fallback-'))
+    const fallback = path.join(dir, 'node_modules', '@sasjs', 'core')
+    const previousLogger = process.logger
+    const previousProjectDir = process.projectDir
+    process.projectDir = dir
+    const warn = jest.fn()
+    process.logger = { warn } as unknown as typeof process.logger
+    try {
+      await mkdir(fallback, { recursive: true })
+      await writeFile(
+        path.join(fallback, 'package.json'),
+        JSON.stringify({ version: '8.0.1' })
+      )
+      delete process.env.macroCorePath
+      jest
+        .spyOn(utils, 'getNodeModulePath')
+        .mockImplementation(async (_name, fromDir) => (fromDir ? '' : fallback))
+      await setConstants()
+      expect(warn).not.toHaveBeenCalled()
+      await warnCoreFallback()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(fallback))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('8.0.1'))
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('npm install @sasjs/core')
+      )
+    } finally {
+      process.logger = previousLogger
+      process.projectDir = previousProjectDir
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   test('should prefer @sasjs/core resolved relative to process.projectDir over the CLI-relative fallback', async () => {
     process.env.macroCorePath = undefined
     const projectCorePath = path.join(
@@ -144,12 +179,21 @@ describe('setConstants', () => {
         Promise.resolve(fromDir ? projectCorePath : 'cli-relative-core-path')
       )
 
-    await setConstants()
+    const previousLogger = process.logger
+    const warn = jest.fn()
+    process.logger = { warn } as unknown as typeof process.logger
+    try {
+      await setConstants()
+      await warnCoreFallback()
 
-    // found on the first, project-scoped lookup - the unscoped fallback
-    // should never be reached
-    expect(getNodeModulePathSpy).toHaveBeenCalledTimes(1)
-    expect(process.sasjsConstants.macroCorePath).toEqual(projectCorePath)
+      // found on the first, project-scoped lookup - the unscoped fallback
+      // should never be reached
+      expect(warn).not.toHaveBeenCalled()
+      expect(getNodeModulePathSpy).toHaveBeenCalledTimes(1)
+      expect(process.sasjsConstants.macroCorePath).toEqual(projectCorePath)
+    } finally {
+      process.logger = previousLogger
+    }
   })
 
   test('should fall back to the CLI-relative @sasjs/core when the project has none installed', async () => {

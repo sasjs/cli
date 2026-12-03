@@ -1,5 +1,6 @@
 import path from 'path'
 import { getProgramFolders, getMacroFolders } from '../../utils/config'
+import { warnCoreFallback } from '../../utils/setConstants'
 import {
   Target,
   fileExists,
@@ -135,6 +136,7 @@ export async function compileSingleFile(
   insertProgramVar: boolean = false,
   currentFolder?: string
 ) {
+  await warnCoreFallback()
   if (
     !isCompileSingleFileSubCommands(subCommand) &&
     subCommand !== 'identify'
