@@ -1,6 +1,7 @@
 import { displayError, displaySuccess } from '../../../../utils/displayResult'
 import { isJsonFile } from '../../../../utils/file'
 import { fetchLogFileContent } from '../../../shared/fetchLogFileContent'
+import { freshJobLogToken } from '../../../shared/clientTokenProvider'
 import {
   checkLog,
   isLogCheckFailure,
@@ -130,7 +131,7 @@ export async function executeJobViya(
           // retrieve log if there is a link
           const logData = await fetchLogFileContent(
             sasjs,
-            authConfig.access_token,
+            () => freshJobLogToken(target, authConfig),
             err.logUrl,
             100000
           )
@@ -255,7 +256,7 @@ export async function executeJobViya(
 
           const logData = await fetchLogFileContent(
             sasjs,
-            authConfig.access_token,
+            () => freshJobLogToken(target, authConfig),
             logUrl,
             logCount
           )

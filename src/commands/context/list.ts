@@ -21,6 +21,46 @@ export async function list(
 
   spinner.start()
 
+  if (
+    (authConfig as AuthConfig & { grantType?: string }).grantType ===
+    'client_credentials'
+  ) {
+    try {
+      const contexts = await sasjs.getExecutableContexts(authConfig)
+      const allContexts = await sasjs.getComputeContexts(
+        authConfig.access_token
+      )
+      // Some adapter versions reuse the configured context for every probe.
+      // Only attribute a successful probe to that configured context.
+      const verified = contexts.filter(
+        (context) => context.name === target.contextName
+      )
+      const executableIds = new Set(verified.map((context) => context.id))
+      const unknown = allContexts.filter(
+        (context) => !executableIds.has(context.id)
+      )
+      if (verified.length)
+        process.logger?.success(
+          'Accessible contexts:\n' +
+            verified.map((context, i) => `${i + 1}. ${context.name}\n`).join('')
+        )
+      if (unknown.length)
+        process.logger?.info(
+          'Unable to determine access:\n' +
+            unknown.map((context, i) => `${i + 1}. ${context.name}\n`).join('')
+        )
+    } catch (err) {
+      process.logger?.error('Error listing contexts: ', err)
+      throw err
+    } finally {
+      spinner.stop()
+    }
+    process.logger?.info(
+      `This operation took ${(Date.now() - startTime) / 1000} seconds`
+    )
+    return
+  }
+
   const contexts = await sasjs
     .getExecutableContexts(authConfig)
     .catch((err) => {

@@ -9,6 +9,7 @@ import { exportContext } from './export'
 import { parseConfig } from './internal/parseConfig'
 import { validateConfigPath } from './internal/validateConfigPath'
 import { list } from './list'
+import { enableClientTokenProvider } from '../shared/clientTokenProvider'
 
 enum ContextSubCommand {
   Create = 'create',
@@ -167,6 +168,7 @@ export class ContextCommand extends TargetCommand {
       return ReturnCode.InternalError
     }
 
+    enableClientTokenProvider(sasjs, target, authConfig)
     const returnCode = await create(config, sasjs, authConfig.access_token)
       .then(() => {
         return ReturnCode.Success
@@ -193,6 +195,7 @@ export class ContextCommand extends TargetCommand {
       return ReturnCode.InternalError
     }
 
+    enableClientTokenProvider(sasjs, target, authConfig)
     const returnCode = await deleteContext(
       this.parsed.contextName as string,
       sasjs,
@@ -234,6 +237,7 @@ export class ContextCommand extends TargetCommand {
 
     if (!authConfig) return ReturnCode.InternalError
 
+    enableClientTokenProvider(sasjs, target, authConfig)
     const returnCode = await edit(
       this.parsed.contextName as string,
       config,
@@ -261,6 +265,7 @@ export class ContextCommand extends TargetCommand {
 
     if (!authConfig) return ReturnCode.InternalError
 
+    enableClientTokenProvider(sasjs, target, authConfig)
     const returnCode = await exportContext(
       this.parsed.contextName as string,
       sasjs,
@@ -296,6 +301,7 @@ export class ContextCommand extends TargetCommand {
 
     if (!authConfig) return ReturnCode.InternalError
 
+    enableClientTokenProvider(sasjs, target, authConfig)
     const returnCode = await list(target, sasjs, authConfig)
       .then(() => ReturnCode.Success)
       .catch(() => ReturnCode.InternalError)

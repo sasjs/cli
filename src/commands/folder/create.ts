@@ -38,6 +38,7 @@ export const create = async (
           `Consider using '-f' or '--force' flag, eg 'sasjs folder create /Public/folderToCreate -f'.\nWARNING: When using force, any existing content and subfolders of the target folder will be deleted.`
         )
       }
+      throw err
     })
 
   if (createdFolder) {

@@ -19,6 +19,7 @@ import csvColumns from './csvColumns'
 import { FlowWave, FlowWaveJob } from '../../../types'
 import { FlowWaveJobStatus } from '../../../types/flow'
 import { checkLog } from '../../../utils/logcheck'
+import { freshJobLogToken } from '../../shared/clientTokenProvider'
 
 interface executeFlowReturn {
   jobStatus: boolean
@@ -91,7 +92,7 @@ export const executeFlow = async (
             logFolder,
             sasjs,
             target.serverUrl,
-            authConfig.access_token,
+            () => freshJobLogToken(target, authConfig),
             1000000
           ).catch((err) => {
             displayError(err, 'Error while saving log file.')
@@ -158,7 +159,7 @@ export const executeFlow = async (
             logFolder,
             sasjs,
             target.serverUrl,
-            authConfig.access_token,
+            () => freshJobLogToken(target, authConfig),
             details?.lineCount
           ).catch((err: any) => {
             displayError(err, 'Error while saving log file.')
