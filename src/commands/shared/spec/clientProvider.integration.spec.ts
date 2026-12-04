@@ -1,5 +1,6 @@
 import http from 'http'
 import { AddressInfo } from 'net'
+import os from 'os'
 import SASjs from '@sasjs/adapter/node'
 import { ServerType, Target } from '@sasjs/utils'
 import { getAuthConfig } from '../../../utils/config'
@@ -27,7 +28,8 @@ it('uses renewed bearer tokens on real adapter folder requests', async () => {
     serverUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     appLoc: '/Public/test'
   })
-  process.projectDir = process.env.TMPDIR!
+  const originalProjectDir = process.projectDir
+  process.projectDir = os.tmpdir()
   process.env.GRANT_TYPE = 'client_credentials'
   process.env.CLIENT = 'client'
   process.env.SECRET = 'secret'
@@ -46,6 +48,7 @@ it('uses renewed bearer tokens on real adapter folder requests', async () => {
     expect(minted).toBe(2)
     expect(seen).toEqual(['Bearer token-1', 'Bearer token-2'])
   } finally {
+    process.projectDir = originalProjectDir
     delete process.env.GRANT_TYPE
     delete process.env.CLIENT
     delete process.env.SECRET

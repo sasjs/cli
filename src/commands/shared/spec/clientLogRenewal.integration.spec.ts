@@ -1,5 +1,6 @@
 import http from 'http'
 import { AddressInfo } from 'net'
+import os from 'os'
 import SASjs, { SASViyaApiClient } from '@sasjs/adapter/node'
 import { ServerType, Target } from '@sasjs/utils'
 import { getAuthConfig } from '../../../utils/config'
@@ -43,7 +44,7 @@ const compatibleAdapter =
       appLoc: '/Public/test'
     })
     const originalProjectDir = process.projectDir
-    process.projectDir = process.env.TMPDIR!
+    process.projectDir = os.tmpdir()
     process.env.GRANT_TYPE = 'client_credentials'
     process.env.CLIENT = 'client'
     process.env.SECRET = 'secret'
