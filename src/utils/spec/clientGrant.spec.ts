@@ -1,5 +1,6 @@
 import http from 'http'
 import { AddressInfo } from 'net'
+import os from 'os'
 import { ServerType, Target } from '@sasjs/utils'
 import { getAuthConfig } from '../config'
 
@@ -17,7 +18,8 @@ it('mints a Viya client token without using a user refresh token', async () => {
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  process.projectDir = process.env.TMPDIR!
+  const originalProjectDir = process.projectDir
+  process.projectDir = os.tmpdir()
   process.env.GRANT_TYPE = 'client_credentials'
   process.env.CLIENT = 'example-client'
   process.env.SECRET = 'example-secret'
@@ -44,6 +46,7 @@ it('mints a Viya client token without using a user refresh token', async () => {
       }
     ])
   } finally {
+    process.projectDir = originalProjectDir
     delete process.env.GRANT_TYPE
     delete process.env.CLIENT
     delete process.env.SECRET
