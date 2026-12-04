@@ -49,6 +49,11 @@ const examples: CommandExample[] = [
 export class AddCommand extends TargetCommand {
   constructor(args: string[]) {
     const parseOptions: { [key: string]: Object } = {
+      grantType: {
+        type: 'string',
+        choices: ['authorization_code', 'client_credentials'],
+        description: 'Viya OAuth grant type (default: authorization_code).'
+      },
       insecure: {
         type: 'boolean',
         alias: 'i',
@@ -77,7 +82,13 @@ export class AddCommand extends TargetCommand {
     const { target, isLocal } = await this.getTargetInfo()
     const scope = isLocal ? TargetScope.Local : TargetScope.Global
 
-    return await addCredential(target, this.insecure, scope)
+    const grant = this.parsed.grantType as
+      'authorization_code' | 'client_credentials' | undefined
+    return await (
+      grant
+        ? addCredential(target, this.insecure, scope, grant)
+        : addCredential(target, this.insecure, scope)
+    )
       .then(() => {
         process.logger?.success('Credentials successfully added!')
 
@@ -91,7 +102,11 @@ export class AddCommand extends TargetCommand {
   }
 
   public async executeTarget() {
-    return await addTarget(this.insecure)
+    const grant = this.parsed.grantType as
+      'authorization_code' | 'client_credentials' | undefined
+    return await (
+      grant ? addTarget(this.insecure, grant) : addTarget(this.insecure)
+    )
       .then(() => {
         process.logger?.success('Target has been successfully added!')
 

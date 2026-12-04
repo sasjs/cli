@@ -38,7 +38,7 @@ const parseLogChunk = (body: string): LogJson | { text: string } => {
  */
 export const fetchLogFileContent = async (
   sasjs: SASjs,
-  accessToken: string,
+  accessToken: string | (() => Promise<string>),
   logUrl: string,
   logCount: number
 ): Promise<LogJson> => {
@@ -49,7 +49,7 @@ export const fetchLogFileContent = async (
   do {
     const body = (await sasjs.fetchLogFileContent(
       `${logUrl}?start=${start}&limit=${loglimit}`,
-      accessToken
+      typeof accessToken === 'function' ? await accessToken() : accessToken
     )) as string
 
     const parsed = parseLogChunk(body)

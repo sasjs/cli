@@ -26,7 +26,7 @@ export const saveLog = async (
   logFolder: string,
   sasjs: SASjs,
   serverUrl: string,
-  access_token: string,
+  access_token: string | (() => Promise<string>),
   lineCount: number = 1000000
 ): Promise<SavedFlowLog> => {
   if (!logFolder) throw 'No log folder provided'
