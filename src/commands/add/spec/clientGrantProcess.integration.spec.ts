@@ -57,6 +57,7 @@ it('runs add cred noninteractively and persists the selected client grant', asyn
             env: {
               PATH: process.env.PATH,
               HOME: dir,
+              USERPROFILE: dir,
               TMPDIR: process.env.TMPDIR,
               CLIENT: 'fixture-client',
               SECRET: 'fixture-secret'
