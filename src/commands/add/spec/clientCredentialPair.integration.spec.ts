@@ -47,6 +47,11 @@ it('rejects an incomplete shell pair instead of borrowing the target file secret
   const oldDir = process.projectDir
   const oldClient = process.env.CLIENT
   const oldSecret = process.env.SECRET
+  const oldTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
+  Object.defineProperty(process.stdin, 'isTTY', {
+    value: false,
+    configurable: true
+  })
   process.projectDir = dir
   process.env.CLIENT = 'shell-client'
   delete process.env.SECRET
@@ -59,6 +64,8 @@ it('rejects an incomplete shell pair instead of borrowing the target file secret
       'Set CLIENT and SECRET for non-interactive client credentials.'
     )
   } finally {
+    if (oldTty) Object.defineProperty(process.stdin, 'isTTY', oldTty)
+    else delete (process.stdin as { isTTY?: boolean }).isTTY
     process.projectDir = oldDir
     if (oldClient === undefined) delete process.env.CLIENT
     else process.env.CLIENT = oldClient

@@ -85,6 +85,7 @@ it.each([
               env: {
                 PATH: process.env.PATH,
                 HOME: dir,
+                USERPROFILE: dir,
                 TMPDIR: process.env.TMPDIR,
                 ...environment
               }
