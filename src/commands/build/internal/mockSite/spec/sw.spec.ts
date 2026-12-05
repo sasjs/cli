@@ -250,6 +250,10 @@ const loadWorker = (
       path.startsWith('http') ? path : origin + path,
       init
     )
+    // Node's Request parses JSON in a different realm from Jest's worker.
+    // A browser's Request and service worker share a realm; parse there as well.
+    const nativeJson = request.json.bind(request)
+    request.json = async () => JSON.parse(JSON.stringify(await nativeJson()))
     const event: any = {
       request,
       respondWith: (response: any) => {
