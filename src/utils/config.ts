@@ -1,4 +1,8 @@
-import SASjs, { VerboseMode, OnTokensRefreshed } from '@sasjs/adapter/node'
+import SASjs, {
+  VerboseMode,
+  OnTokensRefreshed,
+  SASViyaApiClient
+} from '@sasjs/adapter/node'
 import {
   Configuration,
   Target,
@@ -16,7 +20,12 @@ import {
   AuthConfigSas9,
   SyncDirectoryMap
 } from '@sasjs/utils'
-import { getNewAccessToken, refreshTokens, SAS_CLI_CLIENT_ID } from './auth'
+import {
+  getNewAccessToken,
+  refreshTokens,
+  SAS_CLI_CLIENT_ID,
+  getClientCredentialsToken
+} from './auth'
 import {
   isAccessTokenExpiring,
   isRefreshTokenExpiring
@@ -685,9 +694,45 @@ const resolveCredentials = async (
   refresh_token?: string
   client?: string
   secret?: string
+  grantType?: string
 }> => {
   const local = await findTargetLocally(target?.name)
   const targetEnvFile = await readTargetEnvFile(target?.name)
+
+  // Keep a selected application identity together; never assemble a client and
+  // secret from different stores when one store explicitly names this grant.
+  const configured = target?.authConfig as
+    (AuthConfig & { grantType?: string }) | undefined
+  const fileBundle = targetEnvFile && {
+    grantType: sanitizeEnvValue(targetEnvFile.GRANT_TYPE),
+    client: sanitizeEnvValue(targetEnvFile.CLIENT),
+    secret: sanitizeEnvValue(targetEnvFile.SECRET),
+    access_token: sanitizeEnvValue(targetEnvFile.ACCESS_TOKEN),
+    refresh_token: sanitizeEnvValue(targetEnvFile.REFRESH_TOKEN)
+  }
+  const configBundle = configured && {
+    grantType: sanitizeEnvValue(configured.grantType),
+    client: sanitizeEnvValue(configured.client),
+    secret: sanitizeEnvValue(configured.secret),
+    access_token: sanitizeEnvValue(configured.access_token)
+  }
+  const envBundle = {
+    grantType: sanitizeEnvValue(process.env.GRANT_TYPE),
+    client: sanitizeEnvValue(process.env.CLIENT),
+    secret: sanitizeEnvValue(process.env.SECRET),
+    access_token: sanitizeEnvValue(process.env.ACCESS_TOKEN)
+  }
+  const ordered = local.target
+    ? [fileBundle, configBundle, envBundle]
+    : [configBundle, fileBundle, envBundle]
+  if (
+    local.target &&
+    (fileBundle?.grantType === 'password' ||
+      fileBundle?.grantType === 'authorization_code')
+  )
+    return fileBundle
+  const serviceBundle = ordered.find((bundle) => bundle?.grantType)
+  if (serviceBundle?.grantType === 'client_credentials') return serviceBundle
 
   const resolve = (configValue: string | undefined, envKey: string) => {
     // a blank value is not a value. `sanitizeEnvValue` maps only the literals
@@ -713,7 +758,11 @@ const resolveCredentials = async (
     access_token: resolve(target?.authConfig?.access_token, 'ACCESS_TOKEN'),
     refresh_token: resolve(target?.authConfig?.refresh_token, 'REFRESH_TOKEN'),
     client: resolve(target?.authConfig?.client, 'CLIENT'),
-    secret: resolve(target?.authConfig?.secret, 'SECRET')
+    secret: resolve(target?.authConfig?.secret, 'SECRET'),
+    grantType: resolve(
+      (target?.authConfig as AuthConfig & { grantType?: string })?.grantType,
+      'GRANT_TYPE'
+    )
   }
 }
 
@@ -743,6 +792,36 @@ const resolveCredentials = async (
 export async function getAuthConfig(target: Target): Promise<AuthConfig> {
   const { access_token: resolvedAccessToken, ...credentials } =
     await resolveCredentials(target)
+
+  if (credentials.grantType === 'client_credentials') {
+    if (
+      target.serverType !== ServerType.SasViya ||
+      !credentials.client ||
+      !credentials.secret
+    )
+      throw new Error(
+        'Client credentials require a Viya target, client ID and secret.'
+      )
+    if (
+      typeof (SASViyaApiClient as any).prototype.withAccessTokenProvider !==
+      'function'
+    )
+      throw new Error(
+        'Client credentials require a compatible @sasjs/adapter with token provider support.'
+      )
+    const token = await getClientCredentialsToken(
+      target,
+      credentials.client,
+      credentials.secret
+    )
+    return {
+      ...token,
+      client: credentials.client,
+      secret: credentials.secret,
+      refresh_token: '',
+      grantType: 'client_credentials'
+    } as AuthConfig
+  }
 
   let access_token = resolvedAccessToken || ''
 
@@ -888,7 +967,7 @@ export const saveTokens = async (
     const clientSecretContent = client
       ? `CLIENT=${client}\n${secret ? `SECRET=${secret}\n` : ''}`
       : ''
-    const envFileContent = `${clientSecretContent}ACCESS_TOKEN=${access_token}\nREFRESH_TOKEN=${refresh_token}\n${
+    const envFileContent = `${clientSecretContent}GRANT_TYPE=${client ? 'authorization_code' : 'password'}\nACCESS_TOKEN=${access_token}\nREFRESH_TOKEN=${refresh_token}\n${
       VERBOSE ? 'VERBOSE=' + VERBOSE + '\n' : ''
     }`
     const envFilePath = path.join(process.projectDir, `.env.${targetName}`)
@@ -910,6 +989,9 @@ export const saveTokens = async (
     const targetJson = { ...target } as any
     targetJson.authConfig = {
       ...(targetJson.authConfig || {}),
+      ...(targetJson.authConfig?.grantType === 'client_credentials'
+        ? { grantType: client ? 'authorization_code' : 'password' }
+        : {}),
       // When no OAuth client/secret is configured (password-grant login),
       // we explicitly set client/secret to undefined. JSON.stringify omits
       // undefined-valued keys, which strips them from the .sasjsrc file —

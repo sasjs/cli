@@ -54,6 +54,11 @@ const examples: CommandExample[] = [
 export class AuthCommand extends TargetCommand {
   constructor(args: string[]) {
     const parseOptions: { [key: string]: Object } = {
+      grantType: {
+        type: 'string',
+        choices: ['authorization_code', 'client_credentials'],
+        description: 'Viya OAuth grant type (default: authorization_code).'
+      },
       insecure: {
         type: 'boolean',
         alias: 'i',
@@ -105,7 +110,11 @@ export class AuthCommand extends TargetCommand {
     const scope = isLocal ? TargetScope.Local : TargetScope.Global
 
     try {
-      await addCredential(target, this.insecure, scope)
+      const grant = this.parsed.grantType as
+        'authorization_code' | 'client_credentials' | undefined
+      await (grant
+        ? addCredential(target, this.insecure, scope, grant)
+        : addCredential(target, this.insecure, scope))
       process.logger?.success('Credentials successfully added!')
       return ReturnCode.Success
     } catch (err: any) {

@@ -5,9 +5,10 @@ import {
   getUrl
 } from '@sasjs/utils/input'
 import { Target, TargetJson, ServerType } from '@sasjs/utils/types'
-import { encodeToBase64 } from '@sasjs/utils'
+import { encodeToBase64, readFile } from '@sasjs/utils'
 import path from 'path'
 import dotenv from 'dotenv'
+import { getInputCredentialSources } from '../../../utils/loadEnvVariables'
 import { TargetScope } from '../../../types/targetScope'
 import { CommonFields } from '../../../types/commonFields'
 import {
@@ -252,11 +253,13 @@ export async function getComputeContexts(
   const sasjs = getSASjs(targetWithInsecureHttps(target, insecure))
 
   if (scope === TargetScope.Local) {
-    dotenv.config({
-      path: path.join(process.projectDir, `.env.${target.name}`)
-    })
-
-    return sasjs.getComputeContexts(process.env.ACCESS_TOKEN as string)
+    const content = await readFile(
+      path.join(process.projectDir, `.env.${target.name}`)
+    )
+    const token = dotenv.parse(content).ACCESS_TOKEN
+    if (!token)
+      throw new Error(`No access token available for target ${target.name}.`)
+    return sasjs.getComputeContexts(token)
   }
 
   if (!target.authConfig || !target.authConfig.access_token) {
@@ -283,7 +286,42 @@ async function getAndValidateAppLoc(
   return appLoc
 }
 
-export const getCredentialsInputForViya = async (targetName: string) => {
+export const getCredentialsInputForViya = async (
+  targetName: string,
+  nonInteractiveClientGrant = false,
+  target?: Target,
+  scope?: TargetScope
+) => {
+  if (nonInteractiveClientGrant && !process.stdin.isTTY) {
+    const { shell, project } = getInputCredentialSources()
+    const targetContent = await readFile(
+      path.join(process.projectDir, `.env.${targetName}`)
+    ).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return undefined
+      throw err
+    })
+    const targetFile = targetContent ? dotenv.parse(targetContent) : {}
+    const configured = target?.authConfig
+    const pair = [
+      { client: shell.CLIENT, secret: shell.SECRET },
+      { client: project?.CLIENT, secret: project?.SECRET },
+      ...(scope === TargetScope.Global
+        ? [{ client: configured?.client, secret: configured?.secret }]
+        : []),
+      { client: targetFile.CLIENT, secret: targetFile.SECRET }
+    ].find(({ client, secret }) => client || secret)
+    if (
+      !pair?.client ||
+      !pair.secret ||
+      ['null', 'undefined'].includes(pair.client) ||
+      ['null', 'undefined'].includes(pair.secret)
+    )
+      throw new Error(
+        'Set CLIENT and SECRET for non-interactive client credentials.'
+      )
+    return { client: pair.client, secret: pair.secret }
+  }
+
   const defaultValues = getDefaultValues(targetName)
 
   const client = await getString(
@@ -294,7 +332,7 @@ export const getCredentialsInputForViya = async (targetName: string) => {
   const secret = await getString(
     'Please enter your Client Secret: ',
     (v) => !!v || 'Client Secret is required.',
-    defaultValues.secret
+    client === defaultValues.client ? defaultValues.secret : ''
   )
 
   return { client, secret }

@@ -7,6 +7,44 @@ import SASjs, {
   SasjsRequestClient
 } from '@sasjs/adapter/node'
 
+/** Obtain an application identity token, with its conservative expiry time. */
+export async function getClientCredentialsToken(
+  target: Target,
+  client: string,
+  secret: string
+) {
+  const requestedAt = Date.now()
+  const response = await axios
+    .post(
+      `${withoutTrailingSlash(target.serverUrl)}/SASLogon/oauth/token`,
+      'grant_type=client_credentials',
+      {
+        auth: { username: client, password: secret },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        httpsAgent: target.httpsAgentOptions
+          ? new https.Agent(target.httpsAgentOptions)
+          : undefined,
+        maxRedirects: 0
+      }
+    )
+    .catch(() => {
+      throw new Error('Client credentials token request failed.')
+    })
+  const expiresAt = requestedAt + Number(response.data?.expires_in) * 1000
+  if (
+    !response.data?.access_token ||
+    !Number.isFinite(expiresAt) ||
+    expiresAt <= Date.now()
+  )
+    throw new Error(
+      'Client credentials token response has no usable token lifetime.'
+    )
+  return {
+    access_token: response.data.access_token as string,
+    accessTokenExpiresAt: expiresAt
+  }
+}
+
 /**
  * The URL a user visits to obtain an authorization code.
  *
