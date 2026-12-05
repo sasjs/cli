@@ -15,6 +15,7 @@ import {
 } from './internal/input'
 import { TargetScope } from '../../types/targetScope'
 import { saveConfig } from './internal/saveConfig'
+import { getClientCredentialsToken } from '../../utils/auth'
 
 /**
  * Creates a .env file for the specified target.
@@ -27,8 +28,11 @@ import { saveConfig } from './internal/saveConfig'
 export const addCredential = async (
   target: Target,
   insecure: boolean,
-  targetScope: TargetScope
+  targetScope: TargetScope,
+  grantType?: 'authorization_code' | 'client_credentials'
 ): Promise<Target> => {
+  if (grantType && target.serverType !== ServerType.SasViya)
+    throw new Error('--grant-type is only supported for Viya targets.')
   if (insecure) process.logger?.warn('Executing with insecure connection.')
 
   if (!target.serverUrl) {
@@ -46,15 +50,24 @@ export const addCredential = async (
   switch (target.serverType) {
     case ServerType.SasViya:
       {
-        const { client, secret } = await getCredentialsInputForViya(target.name)
+        const { client, secret } = await getCredentialsInputForViya(
+          target.name,
+          grantType === 'client_credentials',
+          target,
+          targetScope
+        )
 
-        const { access_token, refresh_token } = await getTokens(
-          requestTarget,
-          client,
-          secret
-        ).catch((err) => {
-          throw err
-        })
+        const { access_token, refresh_token } =
+          grantType === 'client_credentials'
+            ? {
+                ...(await getClientCredentialsToken(
+                  requestTarget,
+                  client,
+                  secret
+                )),
+                refresh_token: ''
+              }
+            : await getTokens(requestTarget, client, secret)
 
         if (targetScope === TargetScope.Local) {
           await createEnvFileForViya(
@@ -62,12 +75,19 @@ export const addCredential = async (
             client,
             secret,
             access_token,
-            refresh_token
+            refresh_token,
+            grantType === 'client_credentials' ? grantType : undefined
           )
         } else {
           target = new Target({
             ...target.toJson(false),
-            authConfig: { client, secret, access_token, refresh_token }
+            authConfig: {
+              client,
+              secret,
+              access_token,
+              refresh_token,
+              ...(grantType === 'client_credentials' ? { grantType } : {})
+            }
           })
         }
       }
@@ -174,9 +194,10 @@ export const createEnvFileForViya = async (
   client: string,
   secret: string,
   accessToken: string,
-  refreshToken: string
+  refreshToken: string,
+  grantType?: 'client_credentials'
 ): Promise<void> => {
-  const envFileContent = `CLIENT=${client}\nSECRET=${secret}\nACCESS_TOKEN=${accessToken}\nREFRESH_TOKEN=${refreshToken}\n`
+  const envFileContent = `CLIENT=${client}\nSECRET=${secret}\n${grantType ? `GRANT_TYPE=${grantType}\n` : ''}ACCESS_TOKEN=${accessToken}\nREFRESH_TOKEN=${refreshToken}\n`
   const envFilePath = path.join(process.projectDir, `.env.${targetName}`)
 
   await createFile(envFilePath, envFileContent)

@@ -15,7 +15,10 @@ import { isSasJsServerInServerMode } from '../../utils'
  * Creates new target/ updates current target(if found) for either local config or global config file.
  * @param {boolean} insecure- boolean to use insecure connection, default is false. lf true the server will not reject any connection which is not authorized with the list of supplied CAs
  */
-export async function addTarget(insecure: boolean): Promise<boolean> {
+export async function addTarget(
+  insecure: boolean,
+  grantType?: 'authorization_code' | 'client_credentials'
+): Promise<boolean> {
   if (insecure) process.logger?.warn('Executing with insecure connection.')
 
   const { scope, serverType, name, appLoc, serverUrl, existingTarget } =
@@ -60,7 +63,10 @@ export async function addTarget(insecure: boolean): Promise<boolean> {
           scope,
           serverUrl,
           insecure,
-          addCredential
+          grantType
+            ? (target, insecure, scope) =>
+                addCredential(target, insecure, scope, grantType)
+            : addCredential
         )
 
       targetJson = {

@@ -8,6 +8,7 @@ import { create } from './create'
 import { deleteFolder } from './delete'
 import { list } from './list'
 import { move } from './move'
+import { enableClientTokenProvider } from '../shared/clientTokenProvider'
 
 enum FolderSubCommand {
   Create = 'create',
@@ -88,6 +89,12 @@ export class FolderCommand extends TargetCommand {
       return ReturnCode.InternalError
     }
 
+    try {
+      enableClientTokenProvider(sasjs, target, authConfig)
+    } catch (err) {
+      process.logger?.error('Unable to execute folder command.', err)
+      return ReturnCode.InternalError
+    }
     return this.parsed.subCommand === FolderSubCommand.Create
       ? await this.executeCreateFolder(target, sasjs, authConfig)
       : this.parsed.subCommand === FolderSubCommand.Delete
