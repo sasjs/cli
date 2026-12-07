@@ -5,23 +5,25 @@ import { ServerType, Target } from '@sasjs/utils'
 import { enableClientTokenProvider } from '../../shared/clientTokenProvider'
 import { list } from '../list'
 
-const compatibleAdapter =
-  typeof (SASViyaApiClient as any).prototype.withAccessTokenProvider ===
-  'function'
-
-;(compatibleAdapter ? it.each : it.skip.each)([
+it.each([
   ['SYSUSERID=batch', 'Accessible contexts:'],
   ['ERROR: Probe failed', 'Unable to determine access:']
 ])(
   'reports context probe result for %s without labelling failures as inaccessible',
   async (logLine, heading) => {
+    expect(typeof SASViyaApiClient.prototype.withAccessTokenProvider).toBe(
+      'function'
+    )
     const requests: string[] = []
+    const contextBearers: string[] = []
     const server = http.createServer((req, res) => {
       requests.push(`${req.method} ${req.url}`)
+      if (req.url === '/compute/contexts?limit=10000')
+        contextBearers.push(req.headers.authorization || '')
       res.setHeader('Content-Type', 'application/json')
       if (req.url === '/SASLogon/oauth/token')
         return res.end(
-          JSON.stringify({ access_token: 'token', expires_in: 3600 })
+          JSON.stringify({ access_token: 'renewed', expires_in: 3600 })
         )
       if (req.url === '/compute/contexts?limit=10000')
         return res.end(
@@ -85,8 +87,8 @@ const compatibleAdapter =
     })
     const auth = {
       grantType: 'client_credentials',
-      access_token: 'token',
-      accessTokenExpiresAt: Date.now() + 60000,
+      access_token: 'expired',
+      accessTokenExpiresAt: 1,
       client: 'app',
       secret: 'secret',
       refresh_token: ''
@@ -111,6 +113,8 @@ const compatibleAdapter =
           'Unable to determine access:\n1. Batch\n2. Other'
         )
       expect(messages.join('\n')).not.toContain('Inaccessible contexts:')
+      expect(contextBearers.length).toBeGreaterThan(0)
+      expect(contextBearers).toEqual(contextBearers.map(() => 'Bearer renewed'))
       expect(requests).toContain('POST /compute/sessions/s1/jobs')
       expect(requests.some((r) => r.includes('filerefs/_webout'))).toBe(true)
     } finally {
