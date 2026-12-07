@@ -1,10 +1,12 @@
 import path from 'path'
+import { promises as fs } from 'fs'
 import dotenv from 'dotenv'
 import {
   folderExists,
   fileExists,
   readFile,
   copy,
+  ServerType,
   Target,
   Logger,
   LogLevel,
@@ -18,15 +20,11 @@ import {
   removeTestServerFolder
 } from '../../../utils/test'
 import SASjs, { NoSessionStateError } from '@sasjs/adapter/node'
-import {
-  createViyaFixtureTarget,
-  createViyaFixtureAdapter
-} from '../../../utils/viyaFixture'
+import { contextName } from '../../../utils'
 import { executeJobViya } from '../internal/execute'
 import { prefixAppLoc } from '../../../utils/prefixAppLoc'
-import { buildTestFixture } from '../../../utils/testFixtureBuild'
-import { jobOutputCases } from '../../../utils/jobOutputCases'
-import { runWithExpectedExit } from './jobExitHarness'
+import { build } from '../../build/build'
+import { compile } from '../../compile/compile'
 import { deploy } from '../../deploy/deploy'
 
 let target: Target
@@ -40,11 +38,39 @@ describe('sasjs job execute with Viya', () => {
     const timestamp = generateTimestamp()
     const targetName = `cli-tests-job-${timestamp}`
 
-    target = createViyaFixtureTarget(
-      targetName,
-      process.env.VIYA_SERVER_URL,
-      process.env
-    )
+    target = new Target({
+      name: targetName,
+      serverType: ServerType.SasViya,
+      serverUrl: process.env.VIYA_SERVER_URL,
+      appLoc: `/Public/app/cli-tests/${targetName}`,
+      contextName,
+      serviceConfig: {
+        serviceFolders: [
+          'sasjs/testServices',
+          'sasjs/testJob',
+          'sasjs/services'
+        ],
+        initProgram: 'sasjs/testServices/serviceinit.sas',
+        termProgram: 'sasjs/testServices/serviceterm.sas',
+        macroVars: {}
+      },
+      jobConfig: {
+        jobFolders: ['sasjs/testJob'],
+        initProgram: 'sasjs/testServices/serviceinit.sas',
+        termProgram: 'sasjs/testServices/serviceterm.sas',
+        macroVars: {}
+      },
+      authConfig: {
+        client: process.env.CLIENT as string,
+        secret: process.env.SECRET as string,
+        access_token: process.env.ACCESS_TOKEN as string,
+        refresh_token: process.env.REFRESH_TOKEN as string
+      },
+      deployConfig: {
+        deployServicePack: true,
+        deployScripts: []
+      }
+    })
 
     await createTestApp(__dirname, target.name)
     await copy(
@@ -55,10 +81,18 @@ describe('sasjs job execute with Viya', () => {
       path.join(__dirname, 'testServices'),
       path.join(__dirname, target.name, 'sasjs', 'testServices')
     )
-    await buildTestFixture(target)
+    await compile(target)
+    await build(target)
     await deploy(target, false)
 
-    sasjs = createViyaFixtureAdapter(target, true)
+    sasjs = new SASjs({
+      serverUrl: target.serverUrl,
+      httpsAgentOptions: target.httpsAgentOptions,
+      appLoc: target.appLoc,
+      serverType: target.serverType,
+      contextName: target.contextName,
+      debug: true
+    })
     authConfig = await getAuthConfig(target)
     process.logger = new Logger(LogLevel.Off)
   })
@@ -95,8 +129,63 @@ describe('sasjs job execute with Viya', () => {
     ).toResolve()
   })
 
-  it.each(jobOutputCases)('$title', async ({ run }) => {
-    await run(process.projectDir, target.name, executeWrapper)
+  it('should submit a job and create a file with job output', async () => {
+    const folderPath = path.join(process.projectDir, 'testOutput')
+    const filePath = path.join(process.projectDir, 'testOutput/output.json')
+
+    await fs.rm(filePath, { force: true })
+    await expect(
+      executeWrapper({
+        jobPath: `/Public/app/cli-tests/${target.name}/jobs/testJob/job`,
+        output: 'testOutput'
+      })
+    ).toResolve()
+
+    await expect(folderExists(folderPath)).resolves.toEqual(true)
+    await expect(fileExists(filePath)).resolves.toEqual(true)
+  })
+
+  it('should submit a job and create a file with job output and wait', async () => {
+    const folderPath = path.join(process.projectDir, 'testOutput')
+    const filePath = path.join(process.projectDir, 'testOutput/output.json')
+
+    await fs.rm(filePath, { force: true })
+    await expect(
+      executeWrapper({
+        jobPath: `/Public/app/cli-tests/${target.name}/jobs/testJob/job`,
+        waitForJob: true,
+        output: 'testOutput'
+      })
+    ).toResolve()
+
+    await expect(folderExists(folderPath)).resolves.toEqual(true)
+    await expect(fileExists(filePath)).resolves.toEqual(true)
+  })
+
+  it('should submit a job and create a file with job output, log and auto-wait', async () => {
+    const folderPathOutput = path.join(process.projectDir, 'testOutput')
+    const filePathOutput = path.join(
+      process.projectDir,
+      'testOutput/output.json'
+    )
+
+    const filePathLog = path.join(process.projectDir, 'testLog.txt')
+
+    await fs.rm(filePathOutput, { force: true })
+    await fs.rm(filePathLog, { force: true })
+    await expect(
+      executeWrapper({
+        jobPath: `/Public/app/cli-tests/${target.name}/jobs/testJob/job`,
+        waitForJob: true,
+        output: 'testOutput',
+        logFile: path.join(process.projectDir, 'testLog.txt')
+      })
+    ).toResolve()
+
+    await expect(folderExists(folderPathOutput)).resolves.toEqual(true)
+    await expect(fileExists(filePathOutput)).resolves.toEqual(true)
+
+    await expect(fileExists(filePathLog)).resolves.toEqual(true)
   })
 
   it('should submit a job and create a file with job log', async () => {
@@ -350,6 +439,47 @@ describe('sasjs job execute with Viya', () => {
     )
     expect(process.logger.error).toHaveBeenNthCalledWith(1, '', errorMessage)
   })
+})
+
+class ProcessExit {
+  constructor(readonly code: string | number | null | undefined) {}
+}
+
+async function runWithExpectedExit<T>(
+  operation: () => Promise<T>,
+  expectedCode?: number
+) {
+  const exit = jest.spyOn(process, 'exit').mockImplementation((code) => {
+    throw new ProcessExit(code)
+  })
+  try {
+    let result: T
+    try {
+      result = await operation()
+    } catch (error) {
+      if (!(error instanceof ProcessExit)) throw error
+      expect(expectedCode).toBeDefined()
+      expect(error.code).toBe(expectedCode)
+      return undefined
+    }
+    expect(expectedCode).toBeUndefined()
+    return result
+  } finally {
+    exit.mockRestore()
+  }
+}
+
+it('stops at the first process exit', async () => {
+  await expect(
+    runWithExpectedExit(async () => {
+      process.exit(0)
+      process.exit(2)
+    }, 0)
+  ).resolves.toBeUndefined()
+  await expect(runWithExpectedExit(async () => {}, 0)).rejects.toThrow()
+  await expect(
+    runWithExpectedExit(async () => process.exit(1), 0)
+  ).rejects.toThrow()
 })
 
 interface executeWrapperParams {

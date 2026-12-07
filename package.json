@@ -8,19 +8,12 @@
   "main": "index.js",
   "files": [
     "build/**/*",
-    "!build/utils/spec/fixtureAdapterContext.integration.spec.*",
-    "!build/utils/spec/fixtureAdapterContextProbe.*",
-    "!build/utils/spec/fixturePackage.spec.*",
-    "!build/utils/spec/jobOutputFreshness.spec.*",
-    "!build/utils/spec/viyaTestBuild.spec.*",
-    "!build/commands/job/spec/jobExitHarness.spec.*",
     "docs/snippets.md"
   ],
   "scripts": {
     "build": "npx rimraf build && tsc -p . && npm run copy:files",
     "copy:doxy": "copyfiles -u 2 src/doxy/* build/doxy/",
-    "copy:files": "copyfiles -u 1 ./src/config.json ./build/ && npm run copy:doxy && npm run copy:mock && npm run copy:test-fixtures",
-    "copy:test-fixtures": "copyfiles -u 1 \"src/commands/compile/internal/spec/testFiles/tests/**/*.sas\" build/",
+    "copy:files": "copyfiles -u 1 ./src/config.json ./build/ && npm run copy:doxy && npm run copy:mock",
     "copy:mock": "copyfiles -u 6 src/commands/build/internal/mockSite/assets/* build/commands/build/internal/mockSite/assets/",
     "doc": "npx compodoc -p tsconfig.doc.json --coverageTest 16 --coverageTestThresholdFail",
     "lint": "npx prettier --check \"{src,test}/**/*.{ts,tsx,js,jsx,html,css,sass,less,yml,md,graphql}\"",
