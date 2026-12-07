@@ -16,9 +16,14 @@ it('does not package the integration fixture helpers and specs', () => {
         encoding: 'utf8'
       })
     )
-    const files: string[] = result[0].files.map(
-      ({ path }: { path: string }) => path
+    const packages: { name: string; files: { path: string }[] }[] =
+      Array.isArray(result) ? result : Object.values(result)
+    expect(packages).toHaveLength(1)
+    const packageJson = JSON.parse(
+      fs.readFileSync(path.join(root, 'package.json'), 'utf8')
     )
+    expect(packages[0].name).toBe(packageJson.name)
+    const files = packages[0].files.map(({ path }) => path)
     expect(files).toContain('build/index.js')
     const fixtureModules = [
       'utils/jobOutputCases',
