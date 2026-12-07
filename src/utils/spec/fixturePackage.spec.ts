@@ -45,6 +45,23 @@ it('preserves published paths and their relative JavaScript dependencies', () =>
     expect(baseline.length).toBeGreaterThan(800)
     expect(baseline.filter((file) => !files.has(file))).toEqual([])
 
+    // These non-JavaScript files are copied by the published build spec and
+    // the request fixture helper. Static require traversal cannot see them.
+    const testFixtures = 'commands/compile/internal/spec/testFiles/tests'
+    for (const file of [
+      'testinit.sas',
+      'testterm.sas',
+      'testsetup.sas',
+      'sub/testteardown.sas'
+    ]) {
+      const packed = `build/${testFixtures}/${file}`
+      if (!files.has(packed))
+        throw new Error(`Missing packed fixture: ${packed}`)
+      expect(fs.readFileSync(path.join(extracted, packed), 'utf8')).toBe(
+        fs.readFileSync(path.join(root, 'src', testFixtures, file), 'utf8')
+      )
+    }
+
     // Walk relative require edges starting at every published JavaScript path.
     // Compare to the pack list rather than the build directory: excluded files
     // still exist locally, but are absent when a consumer installs the tarball.
