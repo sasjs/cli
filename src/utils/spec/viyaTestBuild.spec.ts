@@ -126,6 +126,13 @@ describe('integration fixture build', () => {
         )
       }
 
+      const jobSource = fs
+        .readFileSync(
+          path.join(process.projectDir, 'sasjs/testJob/job.sas'),
+          'utf8'
+        )
+        .trim()
+      expect(jobSource).not.toBe('')
       await expect(buildTestFixture(target)).resolves.toBeUndefined()
       const pack = JSON.parse(
         fs.readFileSync(
@@ -140,14 +147,14 @@ describe('integration fixture build', () => {
       expect(job).toContain('* JobTerm start;')
       expect(job).toContain('%macro mf_abort')
       expect(job).toContain('%macro mf_existds')
-      expect(job).toContain('rc=sleep(1000);')
+      expect(job).toContain(jobSource)
       expect(job).not.toContain('%macro mv_webout')
       expect(service).toContain('%macro mv_webout')
       expect(service).toContain('* ServiceInit start;')
       expect(service).toContain('* ServiceTerm start;')
       expect(service).toContain('%macro mf_abort')
       expect(service).toContain('%macro mf_existds')
-      expect(service).toContain('rc=sleep(1000);')
+      expect(service).toContain(jobSource)
     }
   )
 })
