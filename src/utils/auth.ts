@@ -27,8 +27,48 @@ export async function getClientCredentialsToken(
         maxRedirects: 0
       }
     )
-    .catch(() => {
-      throw new Error('Client credentials token request failed.')
+    .catch((err) => {
+      const status = err?.response?.status
+      const oauthError = err?.response?.data?.error
+      // The response is untrusted: only known OAuth error codes are safe to
+      // display. Never attach the Axios error, which contains Basic credentials.
+      const knownErrors = [
+        'invalid_request',
+        'invalid_client',
+        'invalid_grant',
+        'unauthorized_client',
+        'unsupported_grant_type',
+        'invalid_scope'
+      ]
+      const transportCodes = [
+        'ECONNREFUSED',
+        'ECONNRESET',
+        'ETIMEDOUT',
+        'ECONNABORTED',
+        'ENOTFOUND',
+        'EAI_AGAIN',
+        'EHOSTUNREACH',
+        'ENETUNREACH',
+        'CERT_HAS_EXPIRED',
+        'DEPTH_ZERO_SELF_SIGNED_CERT',
+        'SELF_SIGNED_CERT_IN_CHAIN',
+        'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+        'ERR_TLS_CERT_ALTNAME_INVALID'
+      ]
+      const details = [
+        Number.isInteger(status) && status >= 100 && status <= 599
+          ? `HTTP ${status}`
+          : '',
+        knownErrors.includes(oauthError) ? oauthError : '',
+        !status && transportCodes.includes(err?.code) ? err.code : ''
+      ].filter(Boolean)
+      const redirectHint =
+        status >= 300 && status < 400
+          ? ' Redirects are not followed; check the target URL.'
+          : ''
+      throw new Error(
+        `Client credentials token request failed${details.length ? ` (${details.join(', ')})` : ''}.${redirectHint}`
+      )
     })
   const expiresAt = requestedAt + Number(response.data?.expires_in) * 1000
   if (
