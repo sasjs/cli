@@ -271,6 +271,7 @@ async function main() {
     const pending = new Map()
     const reqs = new Map()
     const allRequests = []
+    let expectedBearer
     ws.onmessage = ({ data }) => {
       const m = JSON.parse(data)
       if (pending.has(m.id)) {
@@ -285,6 +286,12 @@ async function main() {
           method: m.params.request.method,
           hasAuthorization: Object.keys(m.params.request.headers).some(
             (name) => name.toLowerCase() === 'authorization'
+          ),
+          hasExpectedBearer: Object.entries(m.params.request.headers).some(
+            ([name, value]) =>
+              name.toLowerCase() === 'authorization' &&
+              value === expectedBearer &&
+              expectedBearer !== undefined
           )
         }
         allRequests.push(request)
@@ -622,6 +629,7 @@ async function main() {
     )
     assert.equal(bootAuth.status, 200)
     assert.ok(bootAuth.body.refresh_token)
+    expectedBearer = `Bearer ${bootAuth.body.access_token}`
     const beforeBearerDebug = events.length
     const bearerDebug = await ev(`(async()=>{
       const s = new SASjs.default({serverType:'SASVIYA', serverUrl:location.origin,
@@ -639,16 +647,19 @@ async function main() {
         (e) =>
           new URL(e.url).pathname === '/SASJobExecution/' &&
           e.method === 'POST' &&
-          e.hasAuthorization &&
+          e.hasExpectedBearer &&
           e.fromServiceWorker
       )
     )
+    // The current adapter carries the same bearer to the debug output fetch.
     assert.ok(
       bearerCalls.some(
         (e) =>
           new URL(e.url).searchParams.has('_fileid') &&
-          !e.hasAuthorization &&
-          e.fromServiceWorker
+          e.method === 'GET' &&
+          e.hasExpectedBearer &&
+          e.fromServiceWorker &&
+          e.status === 200
       )
     )
     console.log('PASS unchanged adapter Viya web debug with matching bearer')
