@@ -17,7 +17,7 @@ import {
 import * as timeStampUtils from '@sasjs/utils/time'
 import { getAuthConfig } from '../../../utils/config'
 import { runSasJob } from '../request'
-import { build } from '../../build/build'
+import { buildRequestTestFixture } from '../../../utils/testFixtureBuild'
 import { deploy } from '../../deploy/deploy'
 import { contextName, prefixAppLoc } from '../../../utils'
 import { getLogFilePath } from '../../../utils/getLogFilePath'
@@ -55,7 +55,7 @@ describe('sasjs request with Viya', () => {
         path.join(process.projectDir, 'sasjs', 'runRequest')
       )
 
-      await build(target)
+      await buildRequestTestFixture(target)
       await deploy(target, false)
 
       const sasjsBuildDirPath = path.join(process.projectDir, 'sasjsbuild')
@@ -278,7 +278,7 @@ describe('sasjs request with Viya', () => {
         path.join(process.projectDir, 'sasjs', 'runRequest')
       )
 
-      await build(target)
+      await buildRequestTestFixture(target)
       await deploy(target, false)
     })
 
