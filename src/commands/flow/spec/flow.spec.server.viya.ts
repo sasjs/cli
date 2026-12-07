@@ -17,59 +17,26 @@ import {
 } from '../../../utils/test'
 import { getAuthConfig, removeFromGlobalConfig } from '../../../utils/config'
 import examples from '../internal/examples'
+import { Logger, LogLevel, generateTimestamp } from '@sasjs/utils'
 import {
-  ServerType,
-  Target,
-  Logger,
-  LogLevel,
-  generateTimestamp
-} from '@sasjs/utils'
-import { contextName } from '../../../utils'
-import { build, deploy } from '../..'
+  createViyaFixtureTarget,
+  createViyaFixtureAdapter
+} from '../../../utils/viyaFixture'
+import { deploy } from '../..'
+import { buildTestFixture } from '../../../utils/testFixtureBuild'
 import { execute } from '../execute'
-import SASjs from '@sasjs/adapter/node'
 
 describe('sasjs flow with Viya', () => {
   dotenv.config()
   const timestamp = generateTimestamp()
   const targetName = `cli-tests-flow-${timestamp}`
 
-  const target: Target = new Target({
-    name: targetName,
-    serverType: ServerType.SasViya,
-    serverUrl: process.env.VIYA_SERVER_URL,
-    appLoc: `/Public/app/cli-tests/${targetName}`,
-    contextName,
-    serviceConfig: {
-      serviceFolders: ['sasjs/testServices', 'sasjs/testJob', 'sasjs/services'],
-      initProgram: 'sasjs/testServices/serviceinit.sas',
-      termProgram: 'sasjs/testServices/serviceterm.sas',
-      macroVars: {}
-    },
-    jobConfig: {
-      jobFolders: ['sasjs/testJob'],
-      initProgram: 'sasjs/testServices/serviceinit.sas',
-      termProgram: 'sasjs/testServices/serviceterm.sas',
-      macroVars: {}
-    },
-    authConfig: {
-      client: process.env.CLIENT as string,
-      secret: process.env.SECRET as string,
-      access_token: process.env.ACCESS_TOKEN as string,
-      refresh_token: process.env.REFRESH_TOKEN as string
-    },
-    deployConfig: {
-      deployServicePack: true,
-      deployScripts: []
-    }
-  })
-
-  const sasjs: SASjs = new SASjs({
-    serverUrl: target.serverUrl,
-    httpsAgentOptions: target.httpsAgentOptions,
-    appLoc: target.appLoc,
-    serverType: target.serverType
-  })
+  const target = createViyaFixtureTarget(
+    targetName,
+    process.env.VIYA_SERVER_URL,
+    process.env
+  )
+  const sasjs = createViyaFixtureAdapter(target)
   let authConfig: AuthConfig
   const csvPath = path.join(__dirname, 'output.csv')
   const logPath = path.join(__dirname, 'logs')
@@ -86,7 +53,7 @@ describe('sasjs flow with Viya', () => {
       path.join(__dirname, 'testServices'),
       path.join(__dirname, target.name, 'sasjs', 'testServices')
     )
-    await build(target)
+    await buildTestFixture(target)
     await deploy(target, false)
 
     process.logger = new Logger(LogLevel.Off)

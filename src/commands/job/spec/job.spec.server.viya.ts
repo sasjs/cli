@@ -5,7 +5,6 @@ import {
   fileExists,
   readFile,
   copy,
-  ServerType,
   Target,
   Logger,
   LogLevel,
@@ -20,10 +19,14 @@ import {
   removeTestServerFolder
 } from '../../../utils/test'
 import SASjs, { NoSessionStateError } from '@sasjs/adapter/node'
-import { contextName } from '../../../utils'
+import {
+  createViyaFixtureTarget,
+  createViyaFixtureAdapter
+} from '../../../utils/viyaFixture'
 import { executeJobViya } from '../internal/execute'
 import { prefixAppLoc } from '../../../utils/prefixAppLoc'
-import { build } from '../../build/build'
+import { buildTestFixture } from '../../../utils/testFixtureBuild'
+import { jobOutputCases } from '../../../utils/jobOutputCases'
 import { deploy } from '../../deploy/deploy'
 
 let target: Target
@@ -37,39 +40,11 @@ describe('sasjs job execute with Viya', () => {
     const timestamp = generateTimestamp()
     const targetName = `cli-tests-job-${timestamp}`
 
-    target = new Target({
-      name: targetName,
-      serverType: ServerType.SasViya,
-      serverUrl: process.env.VIYA_SERVER_URL,
-      appLoc: `/Public/app/cli-tests/${targetName}`,
-      contextName,
-      serviceConfig: {
-        serviceFolders: [
-          'sasjs/testServices',
-          'sasjs/testJob',
-          'sasjs/services'
-        ],
-        initProgram: 'sasjs/testServices/serviceinit.sas',
-        termProgram: 'sasjs/testServices/serviceterm.sas',
-        macroVars: {}
-      },
-      jobConfig: {
-        jobFolders: ['sasjs/testJob'],
-        initProgram: 'sasjs/testServices/serviceinit.sas',
-        termProgram: 'sasjs/testServices/serviceterm.sas',
-        macroVars: {}
-      },
-      authConfig: {
-        client: process.env.CLIENT as string,
-        secret: process.env.SECRET as string,
-        access_token: process.env.ACCESS_TOKEN as string,
-        refresh_token: process.env.REFRESH_TOKEN as string
-      },
-      deployConfig: {
-        deployServicePack: true,
-        deployScripts: []
-      }
-    })
+    target = createViyaFixtureTarget(
+      targetName,
+      process.env.VIYA_SERVER_URL,
+      process.env
+    )
 
     await createTestApp(__dirname, target.name)
     await copy(
@@ -80,16 +55,10 @@ describe('sasjs job execute with Viya', () => {
       path.join(__dirname, 'testServices'),
       path.join(__dirname, target.name, 'sasjs', 'testServices')
     )
-    await build(target)
+    await buildTestFixture(target)
     await deploy(target, false)
 
-    sasjs = new SASjs({
-      serverUrl: target.serverUrl,
-      httpsAgentOptions: target.httpsAgentOptions,
-      appLoc: target.appLoc,
-      serverType: target.serverType,
-      debug: true
-    })
+    sasjs = createViyaFixtureAdapter(target, true)
     authConfig = await getAuthConfig(target)
     process.logger = new Logger(LogLevel.Off)
   })
@@ -126,59 +95,8 @@ describe('sasjs job execute with Viya', () => {
     ).toResolve()
   })
 
-  it('should submit a job and create a file with job output', async () => {
-    const folderPath = path.join(process.projectDir, 'testOutput')
-    const filePath = path.join(process.projectDir, 'testOutput/output.json')
-
-    await expect(
-      executeWrapper({
-        jobPath: `/Public/app/cli-tests/${target.name}/jobs/testJob/job`,
-        output: 'testOutput'
-      })
-    ).toResolve()
-
-    await expect(folderExists(folderPath)).resolves.toEqual(true)
-    await expect(fileExists(filePath)).resolves.toEqual(true)
-  })
-
-  it('should submit a job and create a file with job output and wait', async () => {
-    const folderPath = path.join(process.projectDir, 'testOutput')
-    const filePath = path.join(process.projectDir, 'testOutput/output.json')
-
-    await expect(
-      executeWrapper({
-        jobPath: `/Public/app/cli-tests/${target.name}/jobs/testJob/job`,
-        waitForJob: true,
-        output: 'testOutput'
-      })
-    ).toResolve()
-
-    await expect(folderExists(folderPath)).resolves.toEqual(true)
-    await expect(fileExists(filePath)).resolves.toEqual(true)
-  })
-
-  it('should submit a job and create a file with job output, log and auto-wait', async () => {
-    const folderPathOutput = path.join(process.projectDir, 'testOutput')
-    const filePathOutput = path.join(
-      process.projectDir,
-      'testOutput/output.json'
-    )
-
-    const filePathLog = path.join(process.projectDir, 'testLog.txt')
-
-    await expect(
-      executeWrapper({
-        jobPath: `/Public/app/cli-tests/${target.name}/jobs/testJob/job`,
-        waitForJob: true,
-        output: 'testOutput',
-        logFile: path.join(process.projectDir, 'testLog.txt')
-      })
-    ).toResolve()
-
-    await expect(folderExists(folderPathOutput)).resolves.toEqual(true)
-    await expect(fileExists(filePathOutput)).resolves.toEqual(true)
-
-    await expect(fileExists(filePathLog)).resolves.toEqual(true)
+  it.each(jobOutputCases)('$title', async ({ run }) => {
+    await run(process.projectDir, target.name, executeWrapper)
   })
 
   it('should submit a job and create a file with job log', async () => {

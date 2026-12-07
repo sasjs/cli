@@ -10,6 +10,7 @@ import {
   generateTimestamp,
   deleteFile,
   copy,
+  folderExists,
   ServerType
 } from '@sasjs/utils'
 import { compile } from '../../compile/compile'
@@ -22,6 +23,10 @@ describe('sasjs compile with Viya', () => {
     const appName = 'cli-tests-cb-' + generateTimestamp()
 
     await createTestApp(__dirname, appName)
+    await copy(
+      path.join(__dirname, '../../compile/internal/spec/testFiles/tests'),
+      path.join(process.projectDir, 'tests')
+    )
 
     target = generateTestTarget(
       appName,
@@ -47,6 +52,8 @@ describe('sasjs compile with Viya', () => {
   })
 
   it(`should compile and build`, async () => {
+    await expect(compile(target)).toResolve()
+
     await expect(build(target)).toResolve()
 
     await verifyStep('compile')
@@ -65,19 +72,20 @@ describe('sasjs compile with Viya', () => {
     await copy(sourcePath, destinationPath)
     await deleteFile(sourcePath)
 
+    await expect(compile(target)).toResolve()
     await expect(build(target)).toResolve()
 
     await verifyStep('compile', undefined, 'custom')
     await verifyStep('build', target.name, 'custom')
   })
 
-  it(`should compile and build(skipping compile)`, async () => {
-    await expect(compile(target)).toResolve()
+  it(`requires compile before building a fresh app`, async () => {
+    const { buildDestinationFolder } = process.sasjsConstants
+    expect(await folderExists(buildDestinationFolder)).toBe(false)
 
-    await verifyStep('compile')
-
-    await expect(build(target)).toResolve()
-
-    await verifyStep('build', target.name)
+    await expect(build(target)).rejects.toThrow(
+      /Run 'sasjs compile' \(or 'sasjs cbd'\) first/
+    )
+    expect(await folderExists(buildDestinationFolder)).toBe(false)
   })
 })
