@@ -1,9 +1,10 @@
-import { execSync } from 'child_process'
+import { execFileSync, execSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import ts from 'typescript'
 
-it('does not package the integration fixture helpers and specs', () => {
+it('preserves published paths and their relative JavaScript dependencies', () => {
   const root = path.resolve(__dirname, '../../..')
   const destination = fs.mkdtempSync(
     path.join(os.tmpdir(), 'cli-fixture-pack-')
@@ -16,36 +17,82 @@ it('does not package the integration fixture helpers and specs', () => {
         encoding: 'utf8'
       })
     )
-    const packages: { name: string; files: { path: string }[] }[] =
-      Array.isArray(result) ? result : Object.values(result)
+    const packages: {
+      name: string
+      filename: string
+      files: { path: string }[]
+    }[] = Array.isArray(result) ? result : Object.values(result)
     expect(packages).toHaveLength(1)
     const packageJson = JSON.parse(
       fs.readFileSync(path.join(root, 'package.json'), 'utf8')
     )
     expect(packages[0].name).toBe(packageJson.name)
-    const files = packages[0].files.map(({ path }) => path)
-    expect(files).toContain('build/index.js')
-    const fixtureModules = [
-      'utils/jobOutputCases',
-      'utils/testFixtureBuild',
-      'utils/viyaFixture',
-      'utils/spec/fixtureAdapterContext.integration.spec',
-      'utils/spec/fixtureAdapterContextProbe',
-      'utils/spec/fixturePackage.spec',
-      'utils/spec/jobOutputFreshness.spec',
-      'utils/spec/viyaTestBuild.spec',
-      'commands/build/spec/cb.spec.server.viya',
-      'commands/flow/spec/flow.spec.server.viya',
-      'commands/job/spec/job.spec.server.viya',
-      'commands/job/spec/jobExitHarness',
-      'commands/job/spec/jobExitHarness.spec',
-      'commands/request/spec/request.spec.server.sas9',
-      'commands/request/spec/request.spec.server.viya'
-    ]
-    const fixtureArtifacts = files.filter((file) =>
-      fixtureModules.some((module) => file.startsWith(`build/${module}.`))
-    )
-    expect(fixtureArtifacts).toEqual([])
+    const files = new Set(packages[0].files.map(({ path }) => path))
+    execFileSync('tar', [
+      '-xzf',
+      path.join(destination, packages[0].filename),
+      '-C',
+      destination
+    ])
+    const extracted = path.join(destination, 'package')
+    const baseline = fs
+      .readFileSync(
+        path.join(root, 'test/fixtures/cli-10.11.0-package-paths.txt'),
+        'utf8'
+      )
+      .trim()
+      .split('\n')
+    expect(baseline.length).toBeGreaterThan(800)
+    expect(baseline.filter((file) => !files.has(file))).toEqual([])
+
+    // Walk relative require edges starting at every published JavaScript path.
+    // Compare to the pack list rather than the build directory: excluded files
+    // still exist locally, but are absent when a consumer installs the tarball.
+    const pending = baseline.filter((file) => /\.(?:c?js)$/.test(file))
+    const visited = new Set<string>()
+    const missing: string[] = []
+    while (pending.length) {
+      const file = pending.pop()!
+      if (visited.has(file) || !files.has(file)) continue
+      visited.add(file)
+      const source = ts.createSourceFile(
+        file,
+        fs.readFileSync(path.join(extracted, file), 'utf8'),
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.JS
+      )
+      const walk = (node: ts.Node) => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === 'require' &&
+          node.arguments.length === 1 &&
+          ts.isStringLiteral(node.arguments[0]) &&
+          node.arguments[0].text.startsWith('.')
+        ) {
+          const target = path.posix
+            .normalize(
+              path.posix.join(path.posix.dirname(file), node.arguments[0].text)
+            )
+            .replace(/\/$/, '')
+          const resolved = [
+            target,
+            `${target}.js`,
+            `${target}.json`,
+            `${target}.node`,
+            `${target}/index.js`,
+            `${target}/index.json`
+          ].find((candidate) => files.has(candidate))
+          if (resolved) pending.push(resolved)
+          else missing.push(`${file} -> ${node.arguments[0].text}`)
+        }
+        ts.forEachChild(node, walk)
+      }
+      walk(source)
+    }
+    expect(visited.size).toBeGreaterThan(300)
+    expect(missing).toEqual([])
   } finally {
     fs.rmSync(destination, { recursive: true, force: true })
   }
