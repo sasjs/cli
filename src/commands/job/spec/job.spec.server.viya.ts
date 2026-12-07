@@ -14,7 +14,6 @@ import {
 import { getAuthConfig } from '../../../utils/config'
 import {
   createTestApp,
-  mockProcessExit,
   removeTestApp,
   removeTestServerFolder
 } from '../../../utils/test'
@@ -27,6 +26,7 @@ import { executeJobViya } from '../internal/execute'
 import { prefixAppLoc } from '../../../utils/prefixAppLoc'
 import { buildTestFixture } from '../../../utils/testFixtureBuild'
 import { jobOutputCases } from '../../../utils/jobOutputCases'
+import { runWithExpectedExit } from './jobExitHarness'
 import { deploy } from '../../deploy/deploy'
 
 let target: Target
@@ -209,9 +209,10 @@ describe('sasjs job execute with Viya', () => {
       executeWrapper({
         jobPath: prefixAppLoc(target.appLoc, 'job-not-present'),
         waitForJob: true,
-        statusFile: path.join(process.projectDir, 'my/folder/status.txt')
+        statusFile: path.join(process.projectDir, 'my/folder/status.txt'),
+        exitCode: 2
       })
-    ).resolves.toEqual('Error: Job was not found.')
+    ).resolves.toBeUndefined()
 
     await expect(folderExists(folderPath)).resolves.toEqual(true)
     await expect(fileExists(filePathStatus)).resolves.toEqual(true)
@@ -240,7 +241,8 @@ describe('sasjs job execute with Viya', () => {
       executeWrapper({
         jobPath: 'jobs/testJob/failingJob',
         waitForJob: true,
-        statusFile: path.join(process.projectDir, 'my/folder/job.status')
+        statusFile: path.join(process.projectDir, 'my/folder/job.status'),
+        exitCode: 2
       })
     ).toResolve()
 
@@ -253,34 +255,25 @@ describe('sasjs job execute with Viya', () => {
   })
 
   it(`should submit a job that completes and return it's status`, async () => {
-    const mockExit = mockProcessExit()
-
     await expect(
       executeWrapper({
         jobPath: 'jobs/testJob/job',
         waitForJob: true
       })
     ).toResolve()
-
-    expect(mockExit).toHaveBeenCalledWith(0)
   })
 
   it(`should submit a job that completes with a warning and return it's status`, async () => {
-    const mockExit = mockProcessExit()
-
     await expect(
       executeWrapper({
         jobPath: 'jobs/testJob/jobWithWarning',
-        waitForJob: true
+        waitForJob: true,
+        exitCode: 1
       })
     ).toResolve()
-
-    expect(mockExit).toHaveBeenCalledWith(1)
   })
 
   it(`should submit a job that completes with ignored warning and return it's status`, async () => {
-    const mockExit = mockProcessExit()
-
     await expect(
       executeWrapper({
         jobPath: 'jobs/testJob/jobWithWarning',
@@ -288,22 +281,18 @@ describe('sasjs job execute with Viya', () => {
         ignoreWarnings: true
       })
     ).toResolve()
-
-    expect(mockExit).toHaveBeenCalledWith(0)
   })
 
   it(`should submit a job that fails and return its status`, async () => {
-    const mockExit = mockProcessExit()
-
     await expect(
       executeWrapper({
         jobPath: 'jobs/testJob/failingJob',
         waitForJob: true,
-        logFile: path.join(process.projectDir, 'failingJob.log')
+        logFile: path.join(process.projectDir, 'failingJob.log'),
+        exitCode: 2
       })
     ).toResolve()
 
-    expect(mockExit).toHaveBeenCalledWith(2)
     await expect(folderExists(process.projectDir)).resolves.toEqual(true)
 
     const logPath = path.join(process.projectDir, `failingJob.log`)
@@ -319,16 +308,13 @@ describe('sasjs job execute with Viya', () => {
   })
 
   it(`should submit a job that does not exist and return it's status`, async () => {
-    const mockExit = mockProcessExit()
-
     await expect(
       executeWrapper({
         jobPath: 'jobs/testJob/failingJob_DOES_NOT_EXIST',
-        waitForJob: true
+        waitForJob: true,
+        exitCode: 2
       })
     ).toResolve()
-
-    expect(mockExit).toHaveBeenCalledWith(2)
   })
 
   it('should terminate the process if server could not get session status', async () => {
@@ -338,8 +324,6 @@ describe('sasjs job execute with Viya', () => {
       appLoc: target.appLoc,
       serverType: target.serverType
     })
-
-    const mockExit = mockProcessExit()
 
     const errorMessage = `Could not get session state. Server responded with 304 whilst checking state: <sessionStateUrl>`
 
@@ -354,7 +338,8 @@ describe('sasjs job execute with Viya', () => {
     await expect(
       executeWrapper({
         adapter,
-        jobPath: 'jobs/testJob/jobWithWarning'
+        jobPath: 'jobs/testJob/jobWithWarning',
+        exitCode: 2
       })
     ).toResolve()
 
@@ -364,7 +349,6 @@ describe('sasjs job execute with Viya', () => {
       `Process will be terminated with the status code ${terminationCode}.`
     )
     expect(process.logger.error).toHaveBeenNthCalledWith(1, '', errorMessage)
-    expect(mockExit).toHaveBeenCalledWith(terminationCode)
   })
 })
 
@@ -378,6 +362,7 @@ interface executeWrapperParams {
   ignoreWarnings?: boolean
   source?: string
   streamLog?: boolean
+  exitCode?: number
 }
 
 const executeWrapper = async ({
@@ -389,18 +374,23 @@ const executeWrapper = async ({
   statusFile = undefined,
   ignoreWarnings = false,
   source = undefined,
-  streamLog = false
+  streamLog = false,
+  exitCode = waitForJob ? 0 : undefined
 }: executeWrapperParams) =>
-  executeJobViya(
-    adapter,
-    authConfig,
-    jobPath,
-    target,
-    waitForJob,
-    output,
-    logFile,
-    statusFile,
-    ignoreWarnings,
-    source,
-    streamLog
+  runWithExpectedExit(
+    () =>
+      executeJobViya(
+        adapter,
+        authConfig,
+        jobPath,
+        target,
+        waitForJob,
+        output,
+        logFile,
+        statusFile,
+        ignoreWarnings,
+        source,
+        streamLog
+      ),
+    exitCode
   )
