@@ -10,7 +10,6 @@ import {
   generateTimestamp,
   deleteFile,
   copy,
-  folderExists,
   ServerType
 } from '@sasjs/utils'
 import { compile } from '../../compile/compile'
@@ -53,7 +52,6 @@ describe('sasjs compile with Viya', () => {
 
   it(`should compile and build`, async () => {
     await expect(compile(target)).toResolve()
-
     await expect(build(target)).toResolve()
 
     await verifyStep('compile')
@@ -79,13 +77,13 @@ describe('sasjs compile with Viya', () => {
     await verifyStep('build', target.name, 'custom')
   })
 
-  it(`requires compile before building a fresh app`, async () => {
-    const { buildDestinationFolder } = process.sasjsConstants
-    expect(await folderExists(buildDestinationFolder)).toBe(false)
+  it(`should compile and build(skipping compile)`, async () => {
+    await expect(compile(target)).toResolve()
 
-    await expect(build(target)).rejects.toThrow(
-      /Run 'sasjs compile' \(or 'sasjs cbd'\) first/
-    )
-    expect(await folderExists(buildDestinationFolder)).toBe(false)
+    await verifyStep('compile')
+
+    await expect(build(target)).toResolve()
+
+    await verifyStep('build', target.name)
   })
 })
