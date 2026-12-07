@@ -56,6 +56,28 @@ describe('sasjs context edit', () => {
     )
   })
 
+  it.each([undefined, ''])(
+    'does not probe or infer access when the target context is missing (%p)',
+    async (contextName) => {
+      const noContextTarget = { ...target, contextName } as Target
+      const clientAuth = {
+        ...mockAuthConfig,
+        grantType: 'client_credentials'
+      }
+
+      await list(noContextTarget, sasjs, clientAuth)
+
+      expect(sasjs.getExecutableContexts).not.toHaveBeenCalled()
+      expect(sasjs.getComputeContexts).toHaveBeenCalledWith(
+        clientAuth.access_token
+      )
+      expect(logger.success).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        `Unable to determine access:\n1. ${testExecutableContext.name}\n2. ${testNonExecutableContext.name}\n`
+      )
+    }
+  )
+
   it('should log and throw errors that occur when fetching executable contexts', async () => {
     jest
       .spyOn(sasjs, 'getExecutableContexts')
@@ -103,4 +125,5 @@ const setupMocks = () => {
     )
   jest.spyOn(logger, 'error')
   jest.spyOn(logger, 'success')
+  jest.spyOn(logger, 'info')
 }

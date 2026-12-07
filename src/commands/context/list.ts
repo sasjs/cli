@@ -26,7 +26,12 @@ export async function list(
     'client_credentials'
   ) {
     try {
-      const contexts = await sasjs.getExecutableContexts(authConfig)
+      // Probe routing is tied to the adapter's configured context, not the
+      // job command's fallback. Without a resolved target context we cannot
+      // safely attribute a probe (or assume a default was used).
+      const contexts = target.contextName
+        ? await sasjs.getExecutableContexts(authConfig)
+        : []
       const allContexts = await sasjs.getComputeContexts(
         authConfig.access_token
       )
