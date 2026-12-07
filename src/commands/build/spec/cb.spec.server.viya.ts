@@ -77,7 +77,7 @@ describe('sasjs compile with Viya', () => {
     await verifyStep('build', target.name, 'custom')
   })
 
-  it(`should compile and build(skipping compile)`, async () => {
+  it(`should build an already compiled app`, async () => {
     await expect(compile(target)).toResolve()
 
     await verifyStep('compile')
