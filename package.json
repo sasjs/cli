@@ -8,21 +8,12 @@
   "main": "index.js",
   "files": [
     "build/**/*",
-    "!build/utils/jobOutputCases.*",
-    "!build/utils/testFixtureBuild.*",
-    "!build/utils/viyaFixture.*",
     "!build/utils/spec/fixtureAdapterContext.integration.spec.*",
     "!build/utils/spec/fixtureAdapterContextProbe.*",
     "!build/utils/spec/fixturePackage.spec.*",
     "!build/utils/spec/jobOutputFreshness.spec.*",
     "!build/utils/spec/viyaTestBuild.spec.*",
-    "!build/commands/build/spec/cb.spec.server.viya.*",
-    "!build/commands/flow/spec/flow.spec.server.viya.*",
-    "!build/commands/job/spec/job.spec.server.viya.*",
-    "!build/commands/job/spec/jobExitHarness.*",
     "!build/commands/job/spec/jobExitHarness.spec.*",
-    "!build/commands/request/spec/request.spec.server.sas9.*",
-    "!build/commands/request/spec/request.spec.server.viya.*",
     "docs/snippets.md"
   ],
   "scripts": {
