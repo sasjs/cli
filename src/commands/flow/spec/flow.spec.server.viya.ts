@@ -76,6 +76,18 @@ describe('sasjs flow with Viya', () => {
   const csvPath = path.join(__dirname, 'output.csv')
   const logPath = path.join(__dirname, 'logs')
 
+  const expectFlowFailure = async (
+    result: Promise<unknown>,
+    failedJobs: string
+  ) => {
+    await expect(result).rejects.toMatchObject({
+      name: 'FlowExecutionError',
+      flowFailure: true,
+      csvFilePath: csvPath,
+      message: `The flow did not complete with all jobs successful: ${failedJobs}. The flow results were written to ${csvPath}.`
+    })
+  }
+
   beforeAll(async () => {
     authConfig = await getAuthConfig(target)
 
@@ -213,7 +225,10 @@ describe('sasjs flow with Viya', () => {
   it('should execute flow with 2 successful jobs and 1 failing job', async () => {
     const sourcePath = path.join(__dirname, 'sourceFiles', 'testFlow_2.json')
 
-    await execute(target, sasjs, authConfig, sourcePath, logPath, csvPath)
+    await expectFlowFailure(
+      execute(target, sasjs, authConfig, sourcePath, logPath, csvPath),
+      'jobs/testJob/failingJob (failure)'
+    )
 
     const csvData = await readFile(csvPath)
 
@@ -239,7 +254,10 @@ describe('sasjs flow with Viya', () => {
 
     jest.spyOn(process.logger, 'error')
 
-    await execute(target, sasjs, authConfig, sourcePath, logPath, csvPath)
+    await expectFlowFailure(
+      execute(target, sasjs, authConfig, sourcePath, logPath, csvPath),
+      'jobs/testJob/DOES_NOT_EXIST (failure)'
+    )
 
     const csvData = await readFile(csvPath)
 
@@ -268,7 +286,10 @@ describe('sasjs flow with Viya', () => {
   it(`should execute 2 chained flows with a failing job in predecessor's flow`, async () => {
     const sourcePath = path.join(__dirname, 'sourceFiles', 'testFlow_4.json')
 
-    await execute(target, sasjs, authConfig, sourcePath, logPath, csvPath)
+    await expectFlowFailure(
+      execute(target, sasjs, authConfig, sourcePath, logPath, csvPath),
+      'jobs/testJob/failingJob (failure), jobs/testJob/job (failure)'
+    )
 
     const csvData = await readFile(csvPath)
 
@@ -292,7 +313,10 @@ describe('sasjs flow with Viya', () => {
   it(`should execute 2 chained flows with a failing job in successor's flow`, async () => {
     const sourcePath = path.join(__dirname, 'sourceFiles', 'testFlow_5.json')
 
-    await execute(target, sasjs, authConfig, sourcePath, logPath, csvPath)
+    await expectFlowFailure(
+      execute(target, sasjs, authConfig, sourcePath, logPath, csvPath),
+      'jobs/testJob/failingJob (failure)'
+    )
 
     const csvData = await readFile(csvPath)
 
@@ -321,7 +345,10 @@ describe('sasjs flow with Viya', () => {
   it(`should execute 3 chained flows with a failing job in one of the predecessor's flow`, async () => {
     const sourcePath = path.join(__dirname, 'sourceFiles', 'testFlow_6.json')
 
-    await execute(target, sasjs, authConfig, sourcePath, logPath, csvPath)
+    await expectFlowFailure(
+      execute(target, sasjs, authConfig, sourcePath, logPath, csvPath),
+      'jobs/testJob/failingJob (failure), jobs/testJob/job (failure), jobs/testJob/failingJob (failure)'
+    )
 
     const csvData = await readFile(csvPath)
 
@@ -345,7 +372,10 @@ describe('sasjs flow with Viya', () => {
   it(`should execute 6 chained flows with failing and succeeding jobs`, async () => {
     const sourcePath = path.join(__dirname, 'sourceFiles', 'testFlow_7.json')
 
-    await execute(target, sasjs, authConfig, sourcePath, logPath, csvPath)
+    await expectFlowFailure(
+      execute(target, sasjs, authConfig, sourcePath, logPath, csvPath),
+      'jobs/testJob/failingJob (failure), jobs/testJob/job (failure), jobs/testJob/failingJob (failure), jobs/testJob/failingJob (failure)'
+    )
 
     const csvData = await readFile(csvPath)
 
@@ -361,11 +391,11 @@ describe('sasjs flow with Viya', () => {
       'gm'
     )
     const csvRowThirdFlowCompletedRegExp = new RegExp(
-      `\\d,thirdFlow,firstFlow \\| secondFlow,\/Public\/app\/cli-tests\/${target.name}\/jobs\/testJob\/job,completed,`,
+      `\\d,thirdFlow,"firstFlow \\| secondFlow",\/Public\/app\/cli-tests\/${target.name}\/jobs\/testJob\/job,completed,`,
       'gm'
     )
     const csvRowThirdFlowFailedRegExp = new RegExp(
-      `\\d,thirdFlow,firstFlow \\| secondFlow,\/Public\/app\/cli-tests\/${target.name}\/jobs\/testJob\/failingJob,failure,`,
+      `\\d,thirdFlow,"firstFlow \\| secondFlow",\/Public\/app\/cli-tests\/${target.name}\/jobs\/testJob\/failingJob,failure,`,
       'gm'
     )
     const csvRowFourthFlowCompletedRegExp = new RegExp(
