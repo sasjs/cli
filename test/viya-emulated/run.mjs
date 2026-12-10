@@ -1,0 +1,219 @@
+/**
+ * Runs the Viya server specs against either a running Viya deployment or an
+ * emulated estate served by @sasjs/server.
+ *
+ * No emulation:  VIYA_SERVER_URL=https://viya.example.com \
+ *                CLIENT=... SECRET=... node test/viya-emulated/run.mjs
+ *
+ * Emulated:      SASJS_SERVER_BIN=<path to the sasjs-server binary> \
+ *                node test/viya-emulated/run.mjs
+ *
+ * The specs are the same in both modes and are not edited for either. Under
+ * emulation a naming clock freezes the app name per suite so the trusted JS
+ * twins can be registered in advance; a real estate generates its own names and
+ * runs the deployed SAS.
+ *
+ * Emulated answers carry `x-sasjs-emulated`, and this runner refuses to proceed
+ * unless the server sends it.
+ */
+import { spawn } from 'node:child_process'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync
+} from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const repoRoot = resolve(here, '../..')
+const stamp = process.env.VIYA_STAMP || '20261207010203'
+const appLoc = '/Public/app/cli-tests'
+
+const suites = [
+  { name: 'job', expected: 20 },
+  { name: 'request', expected: 11 },
+  { name: 'flow', expected: 14 }
+]
+
+const log = (...args) => console.log('[viya-emulated]', ...args)
+
+const freePort = () =>
+  new Promise((ok) => {
+    const s = createServer()
+    s.listen(0, '127.0.0.1')
+    s.on('listening', () => {
+      const { port } = s.address()
+      s.close(() => ok(port))
+    })
+  })
+
+const ready = async (url, child) => {
+  for (let i = 0; i < 300; i++) {
+    if (child.exitCode !== null) throw new Error('server exited during startup')
+    try {
+      if ((await fetch(url)).ok) return
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  throw new Error(`server did not answer ${url}`)
+}
+
+// Every name a spec will deploy to, per suite, so the twins are authorised.
+const registryFor = (suite) => {
+  const root = `${appLoc}/cli-tests-${suite}-${stamp}`
+  const registry = {}
+  if (suite === 'request')
+    for (const name of ['sendArr', 'sendObj', 'err'])
+      registry[`${root}/services/runRequest/${name}`] =
+        `/__cli_twins/${name}.js`
+  else
+    for (const dir of ['jobs', 'services'])
+      for (const name of ['job', 'largeLogJob', 'jobWithWarning', 'failingJob'])
+        registry[`${root}/${dir}/testJob/${name}`] = `/__cli_twins/${name}.js`
+  return registry
+}
+
+const jest = (suite, env) =>
+  new Promise((ok, fail) => {
+    const report = join(env.EVIDENCE_DIR, `${suite}.json`)
+    const child = spawn(
+      process.execPath,
+      [
+        '--experimental-vm-modules',
+        './node_modules/jest/bin/jest.js',
+        '--runInBand',
+        '--config=jest.server.config.js',
+        '--bail=0',
+        '--testTimeout=90000',
+        '--forceExit',
+        '--setupFiles',
+        join(here, 'jest-setup.cjs'),
+        '--runTestsByPath',
+        `src/commands/${suite}/spec/${suite}.spec.server.viya.ts`,
+        '--json',
+        `--outputFile=${report}`
+      ],
+      {
+        cwd: repoRoot,
+        env: { ...env, VIYA_SUITE: suite, TEST_SERVER_TYPES: 'viya' },
+        stdio: 'inherit'
+      }
+    )
+    child.on('error', fail)
+    child.on('exit', () => ok(report))
+  })
+
+const check = (report, suite, expected) => {
+  const result = JSON.parse(readFileSync(report, 'utf8'))
+  const problems = []
+  if (result.wasInterrupted) problems.push('interrupted')
+  if (!result.success) problems.push('jest reported failure')
+  if (result.numTotalTests !== expected)
+    problems.push(`${result.numTotalTests} tests ran, ${expected} expected`)
+  if (result.numFailedTests) problems.push(`${result.numFailedTests} failed`)
+  if (result.numPendingTests) problems.push(`${result.numPendingTests} pending`)
+  if (result.numTodoTests) problems.push(`${result.numTodoTests} todo`)
+  if (problems.length) throw new Error(`${suite}: ${problems.join('; ')}`)
+  log(`${suite}: ${result.numPassedTests}/${expected} passed`)
+}
+
+const main = async () => {
+  const estate = process.env.VIYA_SERVER_URL
+  const work = mkdtempSync(join(tmpdir(), 'cli-viya-'))
+  const evidenceDir = join(work, 'evidence')
+  mkdirSync(evidenceDir, { recursive: true })
+
+  let server
+  let base = estate
+
+  const env = {
+    PATH: process.env.PATH,
+    HOME: join(work, 'home'),
+    TMPDIR: join(work, 'tmp'),
+    NO_PROXY: '*',
+    no_proxy: '*',
+    EVIDENCE_DIR: evidenceDir,
+    CI: process.env.CI || '',
+    // Opaque fixtures the desktop estate accepts; not an authentication test.
+    ACCESS_TOKEN: process.env.ACCESS_TOKEN || 'isolated-only',
+    REFRESH_TOKEN: process.env.REFRESH_TOKEN || 'isolated-only',
+    CLIENT: process.env.CLIENT || 'isolated',
+    SECRET: process.env.SECRET || 'isolated',
+    SAS_USERNAME: process.env.SAS_USERNAME || '',
+    SAS_PASSWORD: process.env.SAS_PASSWORD || ''
+  }
+  for (const dir of ['home', 'tmp'])
+    mkdirSync(join(work, dir), { recursive: true })
+
+  try {
+    if (!estate) {
+      const bin = process.env.SASJS_SERVER_BIN
+      if (!bin || !existsSync(bin))
+        throw new Error(
+          'SASJS_SERVER_BIN must name a sasjs-server binary, or VIYA_SERVER_URL must be set'
+        )
+      const port = await freePort()
+      base = `http://127.0.0.1:${port}`
+      const drive = join(work, 'root/drive/files')
+      cpSync(join(here, 'fixtures'), join(drive, '__cli_twins'), {
+        recursive: true
+      })
+      mkdirSync(join(drive, 'Public/app/cli-tests'), { recursive: true })
+
+      const registry = Object.assign(
+        {},
+        ...suites.map((suite) => registryFor(suite.name))
+      )
+
+      server = spawn(bin, {
+        env: {
+          ...process.env,
+          HOME: env.HOME,
+          TMPDIR: env.TMPDIR,
+          MODE: 'desktop',
+          RUN_TIMES: 'js',
+          NODE_PATH: process.execPath,
+          HTTP_PORT: String(port),
+          HTTP_BIND_ADDRESS: '127.0.0.1',
+          SASJS_ROOT: join(work, 'root'),
+          EMULATE_VIYA: 'true',
+          LOCAL_VIYA_JS_JOBS: JSON.stringify(registry)
+        },
+        stdio: 'inherit'
+      })
+      await ready(`${base}/compute/contexts`, server)
+      const header = (await fetch(`${base}/compute/contexts`)).headers.get(
+        'x-sasjs-emulated'
+      )
+      if (!header)
+        throw new Error(
+          'the server answered without x-sasjs-emulated: this run is not against an emulated estate'
+        )
+      log(`emulated estate at ${base} (${header})`)
+    } else {
+      log(`real estate at ${estate}`)
+    }
+
+    env.VIYA_SERVER_URL = base
+
+    for (const suite of suites) {
+      const report = await jest(suite.name, env)
+      check(report, suite.name, suite.expected)
+    }
+  } finally {
+    if (server) server.kill('SIGTERM')
+    if (process.env.KEEP_VIYA_WORK) log(`evidence kept at ${evidenceDir}`)
+    else rmSync(work, { recursive: true, force: true })
+  }
+}
+
+main().catch((error) => {
+  console.error('[viya-emulated]', error.message)
+  process.exitCode = 1
+})
