@@ -57,9 +57,9 @@
   },
   "dependencies": {
     "@sasjs/adapter": "6.3.2",
-    "@sasjs/api": "0.53.1",
+    "@sasjs/api": "0.55.1",
     "@sasjs/core": "8.0.8",
-    "@sasjs/lint": "5.5.12",
+    "@sasjs/lint": "5.6.0",
     "@sasjs/sas-language": "0.9.1",
     "@sasjs/utils": "4.13.3",
     "axios": "1.22.0",
