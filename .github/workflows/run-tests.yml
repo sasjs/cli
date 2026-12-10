@@ -483,13 +483,52 @@ jobs:
           ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
           REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
 
+  viya-server-tests:
+    name: viya-server-tests
+    runs-on: ubuntu-latest
+    # the three specs deploy and clean up; a hung start must fail here
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        node-version: [24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Project
+        run: npm run build
+
+      - name: Install the emulated estate
+        # Its own prefix rather than a declared dependency: this package ships
+        # the CLI, and the server's tree would sit in the lockfile and the audit
+        # gate of every consumer. The pin is deliberate; the runner only trusts
+        # answers that carry x-sasjs-emulated, and the version in that header is
+        # the contract it answered against.
+        run: >-
+          npm install --prefix "$RUNNER_TEMP/viya"
+          --ignore-scripts --no-audit --no-fund
+          @sasjs/server@8.21.0
+
+      - name: Run the Viya server specs against the emulated estate
+        env:
+          SASJS_SERVER_BIN: ${{ runner.temp }}/viya/node_modules/.bin/sasjs-server
+        run: node test/viya-emulated/run.mjs
+
   test:
     # Fan-in: the check this workflow reported before the split was "test (22)",
     # and a required status check that never resolves blocks every pull request.
     # It starts only once every job above has finished, and fails if any of them
     # did not succeed - a skipped job does not count as a pass.
     name: test
-    needs: [lint, audit, docs, build-and-smoke, unit-tests, browser-tests, server-tests]
+    needs: [lint, audit, docs, build-and-smoke, unit-tests, browser-tests, server-tests, viya-server-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -509,7 +548,8 @@ jobs:
             "build-and-smoke=${{ needs.build-and-smoke.result }}" \
             "unit-tests=${{ needs.unit-tests.result }}" \
             "browser-tests=${{ needs.browser-tests.result }}" \
-            "server-tests=${{ needs.server-tests.result }}"; do
+            "server-tests=${{ needs.server-tests.result }}" \
+            "viya-server-tests=${{ needs.viya-server-tests.result }}"; do
             echo "$result"
             case "$result" in
               *=success) ;;
