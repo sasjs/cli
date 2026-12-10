@@ -139,6 +139,10 @@ const main = async () => {
     NO_PROXY: '*',
     no_proxy: '*',
     EVIDENCE_DIR: evidenceDir,
+    // The naming clock reads the same value, so a custom stamp has to travel
+    // with the child: registering twins under one name while the spec deploys
+    // under another leaves the run looking for twins that are not there.
+    VIYA_STAMP: stamp,
     CI: process.env.CI || '',
     // Opaque fixtures the desktop estate accepts; not an authentication test.
     ACCESS_TOKEN: process.env.ACCESS_TOKEN || 'isolated-only',
