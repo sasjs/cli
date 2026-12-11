@@ -104,9 +104,12 @@ export const setConstants = async (
     macroCoreIsFallback = !!macroCorePath && isLocal
   }
 
+  // Through `sourceRoot` like the folders above: the same case applies, a local
+  // config with no `process.projectDir` resolving a relative results folder
+  // against the process cwd instead of the folder the config sits under.
   const buildDestinationResultsFolder = getAbsolutePath(
     buildResultsFolder,
-    isLocal ? process.projectDir : homeDir
+    sourceRoot
   )
   const buildDestinationResultsLogsFolder = path.join(
     buildDestinationResultsFolder,

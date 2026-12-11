@@ -110,6 +110,15 @@ describe('setConstants', () => {
     expect(process.sasjsConstants.buildDestinationFolder).toEqual(
       path.join(home, 'sasjsbuild')
     )
+    // The results folder resolves through the same root. It was the one folder
+    // still reading `process.projectDir` directly, so it was the one that fell
+    // back to the process cwd in exactly this case.
+    expect(process.sasjsConstants.buildDestinationResultsFolder).toEqual(
+      path.join(home, 'sasjsresults')
+    )
+    expect(process.sasjsConstants.buildDestinationResultsLogsFolder).toEqual(
+      path.join(home, 'sasjsresults', 'logs')
+    )
 
     process.projectDir = process.cwd()
   })
