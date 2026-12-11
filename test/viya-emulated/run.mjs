@@ -43,6 +43,19 @@ const suites = [
   // folders and write job definitions, with no SAS to run. They exercise the
   // emulator's Drive surface directly.
   { name: 'folder' },
+  // run submits SAS; its fixture carries the twin directive at the end, where a
+  // compiler keeps it, and its twin authors the log the spec reads back.
+  //
+  // One case cannot be emulated: it runs `sasjsbuild/myviyadeploy.sas`, a file
+  // `build` generates, so there is no fixture to carry a directive and the twin
+  // is never selected. Named here rather than silently tolerated - anything
+  // else failing still fails the run.
+  {
+    name: 'run',
+    allowFailures: [
+      'sasjs run with Viya runSasCode within vanilla js project should get the log having launch code message'
+    ]
+  },
   { name: 'servicepack' },
   // cb compiles and builds with a Viya target and sends no estate request at
   // all. It is here because the spec otherwise never runs anywhere.
@@ -82,7 +95,9 @@ const ready = async (url, child) => {
 const registryFor = (suite) => {
   const root = `${appLoc}/cli-tests-${suite.name}-${stamp}`
   const registry = {}
-  if (suite.name === 'request')
+  if (suite.name === 'run')
+    registry['/run/logJob'] = '/__cli_twins/runLogJob.js'
+  else if (suite.name === 'request')
     for (const name of ['sendArr', 'sendObj', 'err'])
       registry[`${root}/services/runRequest/${name}`] =
         `/__cli_twins/${name}.js`
@@ -133,14 +148,36 @@ const jest = (suite, env) =>
 // A run counts only if the report is this suite's own and it is not empty: jest
 // can exit 0 having written nothing, and a report left by an earlier run is
 // otherwise indistinguishable from this one.
+//
+// `allowFailures` names cases this runner cannot make pass, each with its reason
+// beside the suite. Naming them is the point: an unnamed failure fails the run,
+// and an allowed case that starts passing is reported so the list cannot rot.
 const check = (report, suite) => {
   const result = JSON.parse(readFileSync(report, 'utf8'))
   const expected = resolve(repoRoot, specPath(suite))
+  const allowed = suite.allowFailures || []
+  const cases = (result.testResults || []).flatMap(
+    (file) => file.assertionResults || []
+  )
+  const tolerated = cases.filter(
+    (test) => test.status === 'failed' && allowed.includes(test.fullName)
+  )
+  const failed = cases.filter(
+    (test) => test.status === 'failed' && !allowed.includes(test.fullName)
+  )
+  const unexpectedPasses = cases.filter(
+    (test) => test.status === 'passed' && allowed.includes(test.fullName)
+  )
+
   const problems = []
   if (result.wasInterrupted) problems.push('interrupted')
-  if (!result.success) problems.push('jest reported failure')
+  if (!result.success && !failed.length && !tolerated.length)
+    problems.push('jest reported failure')
   if (!result.numTotalTests) problems.push('no tests ran')
-  if (result.numFailedTests) problems.push(`${result.numFailedTests} failed`)
+  if (failed.length)
+    problems.push(
+      `${failed.length} failed: ${failed.map((test) => test.fullName).join(' | ')}`
+    )
   if (result.numPendingTests) problems.push(`${result.numPendingTests} pending`)
   if (result.numTodoTests) problems.push(`${result.numTodoTests} todo`)
   const reported = (result.testResults || []).map((file) => resolve(file.name))
@@ -149,7 +186,18 @@ const check = (report, suite) => {
       `the report is not ${specPath(suite)} (it lists ${reported.join(', ') || 'nothing'})`
     )
   if (problems.length) throw new Error(`${suite.name}: ${problems.join('; ')}`)
-  log(`${suite.name}: ${result.numPassedTests}/${result.numTotalTests} passed`)
+
+  for (const test of tolerated)
+    log(`${suite.name}: known failure, allowed - ${test.fullName}`)
+  for (const test of unexpectedPasses)
+    log(
+      `${suite.name}: allowed case now passes, remove it from allowFailures - ${test.fullName}`
+    )
+  log(
+    `${suite.name}: ${result.numPassedTests}/${result.numTotalTests} passed${
+      tolerated.length ? `, ${tolerated.length} allowed` : ''
+    }`
+  )
 }
 
 const main = async () => {
