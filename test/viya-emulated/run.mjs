@@ -130,10 +130,9 @@ const jest = (suite, env) =>
     child.on('exit', () => ok(report))
   })
 
-// A run counts only if the report is this suite's own and it is not empty. The
-// per-suite test counts that used to live here did neither job better and made
-// every edit to any spec a runner change; what actually catches a silent pass
-// is knowing which file reported and that something in it ran.
+// A run counts only if the report is this suite's own and it is not empty: jest
+// can exit 0 having written nothing, and a report left by an earlier run is
+// otherwise indistinguishable from this one.
 const check = (report, suite) => {
   const result = JSON.parse(readFileSync(report, 'utf8'))
   const expected = resolve(repoRoot, specPath(suite))
