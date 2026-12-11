@@ -3,3 +3,5 @@ data;
     output;
   end;
 run;
+
+/* SASJS_MOCK: /run/logJob */
