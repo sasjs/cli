@@ -95,8 +95,12 @@ const ready = async (url, child) => {
 const registryFor = (suite) => {
   const root = `${appLoc}/cli-tests-${suite.name}-${stamp}`
   const registry = {}
-  if (suite.name === 'run')
+  if (suite.name === 'run') {
     registry['/run/logJob'] = '/__cli_twins/runLogJob.js'
+    // The streaming case submits a generated deploy script, so its directive
+    // travels inside the term program the build appends rather than on line 1.
+    registry['/run/stream'] = '/__cli_twins/runStream.js'
+  }
   else if (suite.name === 'request')
     for (const name of ['sendArr', 'sendObj', 'err'])
       registry[`${root}/services/runRequest/${name}`] =

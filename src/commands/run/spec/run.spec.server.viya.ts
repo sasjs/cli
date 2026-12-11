@@ -272,6 +272,12 @@ describe('sasjs run with Viya', () => {
             secret: process.env.SECRET as string,
             access_token: process.env.ACCESS_TOKEN as string,
             refresh_token: process.env.REFRESH_TOKEN as string
+          },
+          buildConfig: {
+            buildOutputFileName: 'myviyadeploy.sas',
+            macroVars: {},
+            initProgram: '',
+            termProgram: path.join(__dirname, 'testServices', 'streamTerm.sas')
           }
         },
         'viya'
