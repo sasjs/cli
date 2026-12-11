@@ -52,9 +52,25 @@ jobs:
         # both together.
         run: npm install -g npm@${{ env.NPM_VERSION }}
 
-      - uses: ssciwr/doxygen-install@fa3e94d34131d3990b6b8ba939ab982964aa3758 # v2.0.3
-        with:
-          version: '1.9.3'
+      - name: Install doxygen
+        # Not ssciwr/doxygen-install: it extracts the release with `unzip`, which
+        # the windows-latest image does not always carry - the same runner fails
+        # and passes the identical job depending on which image it lands on, at a
+        # step nobody changed. Expand-Archive ships with PowerShell, so the tool
+        # is installed from what the image already has, and the download is
+        # checked for a zip signature for the reason the server package below is.
+        shell: pwsh
+        run: |
+          $version = '1.9.3'
+          $release = $version.Replace('.', '_')
+          $url = "https://github.com/doxygen/doxygen/releases/download/Release_$release/doxygen-$version.windows.x64.bin.zip"
+          Invoke-WebRequest -Uri $url -OutFile doxygen.zip
+          $head = [System.IO.File]::ReadAllBytes("$PWD/doxygen.zip")[0..1]
+          if ($head[0] -ne 0x50 -or $head[1] -ne 0x4B) {
+            throw "doxygen.zip is not a zip archive: it begins with the bytes $($head -join ' '), where a zip begins 80 75"
+          }
+          Expand-Archive -Path doxygen.zip -DestinationPath "$env:RUNNER_TEMP\doxygen" -Force
+          "$env:RUNNER_TEMP\doxygen" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Check doxygen version
         run: doxygen -v
