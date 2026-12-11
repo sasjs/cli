@@ -61,18 +61,21 @@ export const setConstants = async (
 
   const homeDir = require('os').homedir()
 
-  const buildSourceFolder = path.join(isLocal ? process.projectDir : homeDir)
+  // The folder a config's relative paths resolve from, which is the folder the
+  // `sasjs/sasjsconfig.json` sits under: the project directory for a local
+  // config, and the home directory for the global `~/.sasjsrc`. Outside a
+  // project `process.projectDir` is empty, and resolving from an empty path
+  // falls back to the process cwd - so `sasjs/build/serviceinit.sas` was read
+  // from wherever the CLI was invoked rather than from home, and a
+  // `sasjs run --compile` outside a project failed on a file that exists.
+  const sourceRoot =
+    isLocal && process.projectDir ? process.projectDir : homeDir
 
-  const buildSourceDbFolder = path.join(
-    isLocal ? process.projectDir : homeDir,
-    'sasjs',
-    'db'
-  )
+  const buildSourceFolder = path.join(sourceRoot)
 
-  const buildDestinationFolder = getAbsolutePath(
-    buildOutputFolder,
-    isLocal ? process.projectDir : homeDir
-  )
+  const buildSourceDbFolder = path.join(sourceRoot, 'sasjs', 'db')
+
+  const buildDestinationFolder = getAbsolutePath(buildOutputFolder, sourceRoot)
 
   const buildDestinationServicesFolder = path.join(
     buildDestinationFolder,

@@ -82,6 +82,38 @@ describe('setConstants', () => {
     verifySasjsConstants(undefined, false, false)
   })
 
+  test('resolves relative paths from the home directory when no project is open', async () => {
+    // A global config's relative paths (`sasjs/build/buildinit.sas` and so on)
+    // sit under the folder that config lives in - the home directory - not
+    // under whatever directory the CLI happened to be started from.
+    process.projectDir = ''
+
+    jest
+      .spyOn(configUtils, 'getLocalOrGlobalConfig')
+      .mockImplementation(async () =>
+        Promise.resolve({
+          configuration: config,
+          isLocal: true
+        })
+      )
+
+    jest.spyOn(utils, 'getNodeModulePath').mockImplementation(async () => '')
+
+    await setConstants()
+
+    const home = require('os').homedir()
+
+    expect(process.sasjsConstants.buildSourceFolder).toEqual(home)
+    expect(process.sasjsConstants.buildSourceDbFolder).toEqual(
+      [home, 'sasjs', 'db'].join(path.sep)
+    )
+    expect(process.sasjsConstants.buildDestinationFolder).toEqual(
+      path.join(home, 'sasjsbuild')
+    )
+
+    process.projectDir = process.cwd()
+  })
+
   test('should look up @sasjs/core scoped to process.projectDir, then fall back unscoped, when environment variable macroCorePath is undefined', async () => {
     process.env.macroCorePath = undefined
 
