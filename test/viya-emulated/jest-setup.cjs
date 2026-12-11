@@ -20,6 +20,12 @@ process.currentDir = process.cwd()
 
 const suite = process.env.VIYA_SUITE
 const stamp = process.env.VIYA_STAMP || '20261207010203'
+// The spec's path relative to the repo root. The runner passes it because the
+// folder is not always named after the suite (`cb` lives in `build/`), and a
+// marker that names the wrong file silently stops freezing the name.
+const spec =
+  process.env.VIYA_SPEC ||
+  `src/commands/${suite}/spec/${suite}.spec.server.viya.ts`
 
 if (!suite) throw new Error('VIYA_SUITE must name the suite being run')
 
@@ -29,7 +35,7 @@ const timestampModule = require.resolve(
 
 jest.mock(timestampModule, () => {
   const actual = jest.requireActual(timestampModule)
-  const marker = `/src/commands/${suite}/spec/${suite}.spec.server.viya.ts:`
+  const marker = `/${spec}:`
   return {
     ...actual,
     generateTimestamp: (...args) =>
