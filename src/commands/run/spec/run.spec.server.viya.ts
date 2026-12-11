@@ -19,7 +19,9 @@ import {
   removeTestServerFolder
 } from '../../../utils/test'
 import { build } from '../../build/build'
+import { compile } from '../../compile/compile'
 import { setConstants } from '../../../utils'
+import { getGlobalRcFile } from '../../../utils/config'
 
 describe('sasjs run with Viya', () => {
   let target: Target
@@ -57,20 +59,26 @@ describe('sasjs run with Viya', () => {
       await expect(runSasCode(target, file)).rejects.toEqual(error)
     })
 
+    // These three point at this run's own server rather than at the public
+    // internet: the question is what the CLI does with a URL's answer, and a
+    // third party's rate limit or outage must not decide the answer.
     it('should throw an error if url does not point to a webpage', async () => {
-      const url = 'https://raw.githubusercontent.com/sasjs/cli/issues/808'
+      // a closed port refuses the fetch
+      const url = 'http://127.0.0.1:1/not-a-webpage'
       await expect(runSasCode(target, url)).rejects.toThrow()
     })
 
     it('should throw an error if url response starts with angular bracket(<)', async () => {
-      const url = 'https://github.com/sasjs/cli/issues/808'
+      // the web router answers the app shell, which is HTML
+      const url = `${process.env.VIYA_SERVER_URL}/`
       const { invalidSasError } = process.sasjsConstants
       const error = new Error(`${invalidSasError}\nUrl: ${url}`)
       await expect(runSasCode(target, url)).rejects.toThrow(error)
     })
 
     it('should throw an error when url response is not a string', async () => {
-      const url = 'https://api.agify.io/?name=sabir'
+      // a JSON answer, which is not SAS either
+      const url = `${process.env.VIYA_SERVER_URL}/compute/contexts`
       const { invalidSasError } = process.sasjsConstants
       const error = new Error(`${invalidSasError}\nUrl: ${url}`)
       await expect(runSasCode(target, url)).rejects.toThrow(error)
@@ -132,15 +140,39 @@ describe('sasjs run with Viya', () => {
     beforeAll(async () => {
       sharedAppName = `cli-tests-run-${generateTimestamp()}`
       await createTestApp(homedir, sharedAppName)
+      // Outside a project the CLI reads the global config, whose relative
+      // paths resolve from the home directory. The app's own init and term
+      // programs live under `<app>/sasjs/build`, not at the home root, so the
+      // global config names them absolutely - otherwise compile reads a path
+      // that does not exist and the run fails before it submits anything.
+      const globalConfig: any = (await getGlobalRcFile()) ?? {}
+      const appBuild = path.join(homedir, sharedAppName, 'sasjs', 'build')
       await updateConfig(
         {
           macroFolders: [
             `./${sharedAppName}/sasjs/macros`,
             `./${sharedAppName}/sasjs/targets/viya/macros`
-          ]
+          ],
+          buildConfig: {
+            ...(globalConfig.buildConfig ?? {}),
+            initProgram: path.join(appBuild, 'buildinit.sas'),
+            termProgram: path.join(appBuild, 'buildterm.sas')
+          },
+          serviceConfig: {
+            ...(globalConfig.serviceConfig ?? {}),
+            initProgram: path.join(appBuild, 'serviceinit.sas'),
+            termProgram: path.join(appBuild, 'serviceterm.sas')
+          },
+          jobConfig: {
+            ...(globalConfig.jobConfig ?? {}),
+            initProgram: path.join(appBuild, 'serviceinit.sas'),
+            termProgram: path.join(appBuild, 'serviceterm.sas')
+          }
         },
         false
       )
+      // the config actually in play, and what setConstants needs to see
+      process.sasjsConfig = (await getGlobalRcFile()) as any
     })
 
     beforeEach(async () => {
@@ -157,7 +189,7 @@ describe('sasjs run with Viya', () => {
         ServerType.SasViya
       )
       process.projectDir = ''
-      await setConstants()
+      await setConstants(false)
       process.currentDir = path.join(__dirname, appName)
       await createFolder(process.currentDir)
     })
@@ -253,6 +285,7 @@ describe('sasjs run with Viya', () => {
 
     it('should get the log having launch code message', async () => {
       const logPart = `SASjs Streaming App Created! Check it out here:\n      \n      \n      \n      \n      your-sas-server.com/SASJobExecution?_FILE=${target.appLoc}/clickme.html\n`
+      await compile(target)
       await build(target)
       const result: any = await runSasCode(
         target,
