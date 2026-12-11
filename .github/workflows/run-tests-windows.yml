@@ -57,17 +57,22 @@ jobs:
         # the windows-latest image does not always carry - the same runner fails
         # and passes the identical job depending on which image it lands on, at a
         # step nobody changed. Expand-Archive ships with PowerShell, so the tool
-        # is installed from what the image already has, and the download is
-        # checked for a zip signature for the reason the server package below is.
+        # is installed from what the image already has.
+        #
+        # Doxygen publishes no checksum file, so the release asset's SHA-256 is
+        # pinned here and is the trust anchor this step has instead of a commit
+        # SHA. Changing $version means changing $sha256 with it: fetch the asset,
+        # run `sha256sum`, and record what the release actually serves.
         shell: pwsh
         run: |
           $version = '1.9.3'
+          $sha256 = '575b1a27cb907675d24f2c348a4d95d9cdd6a2000f6a8d8bfc4c3a20b2e120f5'
           $release = $version.Replace('.', '_')
           $url = "https://github.com/doxygen/doxygen/releases/download/Release_$release/doxygen-$version.windows.x64.bin.zip"
           Invoke-WebRequest -Uri $url -OutFile doxygen.zip
-          $head = [System.IO.File]::ReadAllBytes("$PWD/doxygen.zip")[0..1]
-          if ($head[0] -ne 0x50 -or $head[1] -ne 0x4B) {
-            throw "doxygen.zip is not a zip archive: it begins with the bytes $($head -join ' '), where a zip begins 80 75"
+          $actual = (Get-FileHash -Algorithm SHA256 -Path "$PWD/doxygen.zip").Hash.ToLower()
+          if ($actual -ne $sha256) {
+            throw "doxygen.zip is not the pinned release: it hashes to $actual, where $version hashes to $sha256"
           }
           Expand-Archive -Path doxygen.zip -DestinationPath "$env:RUNNER_TEMP\doxygen" -Force
           "$env:RUNNER_TEMP\doxygen" | Out-File -FilePath $env:GITHUB_PATH -Append
