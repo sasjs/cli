@@ -36,17 +36,17 @@ const stamp = process.env.VIYA_STAMP || '20261207010203'
 const appLoc = '/Public/app/cli-tests'
 
 const suites = [
-  { name: 'job', expected: 20 },
-  { name: 'request', expected: 11 },
-  { name: 'flow', expected: 14 },
+  { name: 'job' },
+  { name: 'request' },
+  { name: 'flow' },
   // Folder and service pack are estate-only: they list, create, move and delete
   // folders and write job definitions, with no SAS to run. They exercise the
   // emulator's Drive surface directly.
-  { name: 'folder', expected: 4 },
-  { name: 'servicepack', expected: 2 },
+  { name: 'folder' },
+  { name: 'servicepack' },
   // cb compiles and builds with a Viya target and sends no estate request at
   // all. It is here because the spec otherwise never runs anywhere.
-  { name: 'cb', expected: 4, dir: 'build' }
+  { name: 'cb', dir: 'build' }
 ]
 
 // Not every spec sits in a folder named after itself.
@@ -96,6 +96,8 @@ const registryFor = (suite) => {
 const jest = (suite, env) =>
   new Promise((ok, fail) => {
     const report = join(env.EVIDENCE_DIR, `${suite.name}.json`)
+    // A stale report from an earlier run must not be mistaken for this one.
+    rmSync(report, { force: true })
     const child = spawn(
       process.execPath,
       [
@@ -128,18 +130,27 @@ const jest = (suite, env) =>
     child.on('exit', () => ok(report))
   })
 
-const check = (report, suite, expected) => {
+// A run counts only if the report is this suite's own and it is not empty. The
+// per-suite test counts that used to live here did neither job better and made
+// every edit to any spec a runner change; what actually catches a silent pass
+// is knowing which file reported and that something in it ran.
+const check = (report, suite) => {
   const result = JSON.parse(readFileSync(report, 'utf8'))
+  const expected = resolve(repoRoot, specPath(suite))
   const problems = []
   if (result.wasInterrupted) problems.push('interrupted')
   if (!result.success) problems.push('jest reported failure')
-  if (result.numTotalTests !== expected)
-    problems.push(`${result.numTotalTests} tests ran, ${expected} expected`)
+  if (!result.numTotalTests) problems.push('no tests ran')
   if (result.numFailedTests) problems.push(`${result.numFailedTests} failed`)
   if (result.numPendingTests) problems.push(`${result.numPendingTests} pending`)
   if (result.numTodoTests) problems.push(`${result.numTodoTests} todo`)
-  if (problems.length) throw new Error(`${suite}: ${problems.join('; ')}`)
-  log(`${suite}: ${result.numPassedTests}/${expected} passed`)
+  const reported = (result.testResults || []).map((file) => resolve(file.name))
+  if (!reported.includes(expected))
+    problems.push(
+      `the report is not ${specPath(suite)} (it lists ${reported.join(', ') || 'nothing'})`
+    )
+  if (problems.length) throw new Error(`${suite.name}: ${problems.join('; ')}`)
+  log(`${suite.name}: ${result.numPassedTests}/${result.numTotalTests} passed`)
 }
 
 const main = async () => {
@@ -201,6 +212,9 @@ const main = async () => {
           TMPDIR: env.TMPDIR,
           MODE: 'desktop',
           RUN_TIMES: 'js',
+          // Not module resolution: @sasjs/server reads NODE_PATH as the path to
+          // the node executable it launches `js` run times with, and prompts on
+          // stdin without it, which under a spawned server is a hang.
           NODE_PATH: process.execPath,
           HTTP_PORT: String(port),
           HTTP_BIND_ADDRESS: '127.0.0.1',
@@ -227,7 +241,7 @@ const main = async () => {
 
     for (const suite of suites) {
       const report = await jest(suite, env)
-      check(report, suite.name, suite.expected)
+      check(report, suite)
     }
   } finally {
     if (server) server.kill('SIGTERM')

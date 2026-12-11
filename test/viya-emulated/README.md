@@ -13,7 +13,13 @@ The normal CI path for the `sasjs` server type is `npm run test:server`; this ru
 
 ## How the emulation is made to answer
 
-`@sasjs/server` with `EMULATE_VIYA=true`, `MODE=desktop` and `RUN_TIMES=js` answers the Viya paths the CLI calls. Under `LOCAL_VIYA_JS_JOBS`, a path-to-JS map, the server runs a registered twin instead of submitted SAS. A twin is ordinary JavaScript: `console.log` becomes the job log and `_webout` becomes the result, and a first line of `// SASJS_MOCK_OUTCOME: failed 8` declares a synthetic status. No SAS is executed and no result here is evidence of what a SAS engine would return.
+`@sasjs/server` with `EMULATE_VIYA=true`, `MODE=desktop` and `RUN_TIMES=js` answers the Viya paths the CLI calls. Under `LOCAL_VIYA_JS_JOBS`, a path-to-JS map, the server runs a registered twin instead of submitted SAS. A twin is ordinary JavaScript: `console.log` becomes the job log and `_webout` becomes the result. No SAS is executed and no result here is evidence of what a SAS engine would return.
+
+A twin can declare a synthetic status on its first line, and only there:
+
+    // SASJS_MOCK_OUTCOME: <completed|warning|error|failed> [code]
+
+The word is one of those four - `error` for a failed run, `warning` for one that completed with warnings - and the number is optional. Anything else on line 1 is an ordinary comment and the run's real outcome stands.
 
 Every answer on the emulated paths carries `x-sasjs-emulated: viya@<version>`, and `run.mjs` refuses to continue without it, so an emulated green can never be mistaken for an estate's.
 
