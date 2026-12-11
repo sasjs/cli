@@ -38,8 +38,20 @@ const appLoc = '/Public/app/cli-tests'
 const suites = [
   { name: 'job', expected: 20 },
   { name: 'request', expected: 11 },
-  { name: 'flow', expected: 14 }
+  { name: 'flow', expected: 14 },
+  // Folder and service pack are estate-only: they list, create, move and delete
+  // folders and write job definitions, with no SAS to run. They exercise the
+  // emulator's Drive surface directly.
+  { name: 'folder', expected: 4 },
+  { name: 'servicepack', expected: 2 },
+  // cb compiles and builds with a Viya target and sends no estate request at
+  // all. It is here because the spec otherwise never runs anywhere.
+  { name: 'cb', expected: 4, dir: 'build' }
 ]
+
+// Not every spec sits in a folder named after itself.
+const specPath = (suite) =>
+  `src/commands/${suite.dir || suite.name}/spec/${suite.name}.spec.server.viya.ts`
 
 const log = (...args) => console.log('[viya-emulated]', ...args)
 
@@ -65,14 +77,16 @@ const ready = async (url, child) => {
 }
 
 // Every name a spec will deploy to, per suite, so the twins are authorised.
+// Suites that run no program need no entry; an empty registry is correct for
+// them, and registering twins they never reach would hide a rename.
 const registryFor = (suite) => {
-  const root = `${appLoc}/cli-tests-${suite}-${stamp}`
+  const root = `${appLoc}/cli-tests-${suite.name}-${stamp}`
   const registry = {}
-  if (suite === 'request')
+  if (suite.name === 'request')
     for (const name of ['sendArr', 'sendObj', 'err'])
       registry[`${root}/services/runRequest/${name}`] =
         `/__cli_twins/${name}.js`
-  else
+  else if (suite.name === 'job' || suite.name === 'flow')
     for (const dir of ['jobs', 'services'])
       for (const name of ['job', 'largeLogJob', 'jobWithWarning', 'failingJob'])
         registry[`${root}/${dir}/testJob/${name}`] = `/__cli_twins/${name}.js`
@@ -81,7 +95,7 @@ const registryFor = (suite) => {
 
 const jest = (suite, env) =>
   new Promise((ok, fail) => {
-    const report = join(env.EVIDENCE_DIR, `${suite}.json`)
+    const report = join(env.EVIDENCE_DIR, `${suite.name}.json`)
     const child = spawn(
       process.execPath,
       [
@@ -95,13 +109,18 @@ const jest = (suite, env) =>
         '--setupFiles',
         join(here, 'jest-setup.cjs'),
         '--runTestsByPath',
-        `src/commands/${suite}/spec/${suite}.spec.server.viya.ts`,
+        specPath(suite),
         '--json',
         `--outputFile=${report}`
       ],
       {
         cwd: repoRoot,
-        env: { ...env, VIYA_SUITE: suite, TEST_SERVER_TYPES: 'viya' },
+        env: {
+          ...env,
+          VIYA_SUITE: suite.name,
+          VIYA_SPEC: specPath(suite),
+          TEST_SERVER_TYPES: 'viya'
+        },
         stdio: 'inherit'
       }
     )
@@ -172,7 +191,7 @@ const main = async () => {
 
       const registry = Object.assign(
         {},
-        ...suites.map((suite) => registryFor(suite.name))
+        ...suites.map((suite) => registryFor(suite))
       )
 
       server = spawn(bin, {
@@ -207,7 +226,7 @@ const main = async () => {
     env.VIYA_SERVER_URL = base
 
     for (const suite of suites) {
-      const report = await jest(suite.name, env)
+      const report = await jest(suite, env)
       check(report, suite.name, suite.expected)
     }
   } finally {
