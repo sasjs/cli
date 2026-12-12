@@ -515,7 +515,7 @@ jobs:
         run: >-
           npm install --prefix "$RUNNER_TEMP/viya"
           --ignore-scripts --no-audit --no-fund
-          @sasjs/server@8.22.0
+          @sasjs/server@8.22.1
 
       - name: Run the Viya server specs against the emulated estate
         env:

@@ -46,16 +46,10 @@ const suites = [
   // run submits SAS; its fixture carries the twin directive at the end, where a
   // compiler keeps it, and its twin authors the log the spec reads back.
   //
-  // One case cannot be emulated: it runs `sasjsbuild/myviyadeploy.sas`, a file
-  // `build` generates, so there is no fixture to carry a directive and the twin
-  // is never selected. Named here rather than silently tolerated - anything
-  // else failing still fails the run.
-  {
-    name: 'run',
-    allowFailures: [
-      'sasjs run with Viya runSasCode within vanilla js project should get the log having launch code message'
-    ]
-  },
+  // Its streaming case submits a file `build` generates, so no fixture can carry
+  // a directive for it: the term program does, which is why the build appends one
+  // and its twin authors the launch message the spec asserts.
+  { name: 'run' },
   { name: 'servicepack' },
   // cb compiles and builds with a Viya target and sends no estate request at
   // all. It is here because the spec otherwise never runs anywhere.
@@ -100,8 +94,7 @@ const registryFor = (suite) => {
     // The streaming case submits a generated deploy script, so its directive
     // travels inside the term program the build appends rather than on line 1.
     registry['/run/stream'] = '/__cli_twins/runStream.js'
-  }
-  else if (suite.name === 'request')
+  } else if (suite.name === 'request')
     for (const name of ['sendArr', 'sendObj', 'err'])
       registry[`${root}/services/runRequest/${name}`] =
         `/__cli_twins/${name}.js`
