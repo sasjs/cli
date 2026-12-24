@@ -66,7 +66,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           # Always main: a dispatch can name any ref, and the tag gate inside
           # --prepare-publish treats main as the branch a release must be on.
@@ -81,7 +81,7 @@ jobs:
       # Install the lockfile-pinned tool from trusted main, before checking
       # out historical source. Keep its exact bytes for both decisions.
       - name: Use Node.js for discovery
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ matrix.node-version }}
           registry-url: https://registry.npmjs.org
@@ -127,7 +127,7 @@ jobs:
 
       - name: Use Node.js ${{ matrix.node-version }}
         if: steps.tag.outputs.tag != ''
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
