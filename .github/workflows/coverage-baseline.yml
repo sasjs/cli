@@ -32,7 +32,7 @@ jobs:
   baseline:
     # the merge commit, since a tag is not a pin and the action-pins check
     # demands one for every external `uses:`
-    uses: sasjs/release/.github/workflows/coverage-baseline.yml@cedf1354b3c7a072fed0ae11a9fa01a74e2ac1aa
+    uses: sasjs/release/.github/workflows/coverage-baseline.yml@2129dcacdb792ac01436941b2b46b491c74160e2
     with:
       # required: the toolchain the head summary is measured with has to match
       runs-on: ubuntu-latest
